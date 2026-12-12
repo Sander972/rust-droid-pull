@@ -1,11 +1,14 @@
 //! Talking to the phone: USB discovery with nusb, then libadb's wire protocol directly (no adb.exe). The phone's USB interface can only be claimed by one program, so the adb server must not be running.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use libadb::auth::Authenticator;
 use libadb::keys::rsa::rand_core::OsRng;
 use libadb::keys::{AdbKey, KeyName, store};
 use libadb::sync::{self, DirEntryV2};
-use libadb::transport::nusb::{UsbTransport, connect_by_selector};
+use libadb::transport::nusb::{UsbConnectError, UsbTransport, connect_by_selector};
 use libadb::uri::UsbSelector;
 use libadb::{Connection, ConnectionConfig, Feature, HostBanner};
 
@@ -41,28 +44,89 @@ pub fn list_phones() -> Result<Vec<Phone>> {
         .collect())
 }
 
-/// The key adb itself uses (`~/.android/adbkey`), so a phone that already trusts this PC does not ask again.
-fn host_key() -> Result<AdbKey> {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("cannot find the home folder")?;
-    let dir = PathBuf::from(home).join(".android");
-    let name = format!("{}@RustDroidPull", std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into()));
-    store::load_or_generate(&dir, &mut OsRng, KeyName::new(&name).map_err(|e| e.to_string())?).map_err(|e| format!("adb key in {}: {e}", dir.display()))
+/// Whether an adb server is listening on its fixed local port. A running server claims every phone it sees, so this tells the phone is taken without touching USB.
+pub fn adb_server_running() -> bool {
+    std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 5037).into(), std::time::Duration::from_millis(200)).is_ok()
 }
 
-pub async fn connect(serial: &str) -> Result<Conn> {
-    let auth = host_key()?;
-    let selector = UsbSelector::Serial(serial);
-    let transport = connect_by_selector(selector).map_err(|e| {
-        let msg = e.to_string();
-        if msg.contains("claim") || msg.to_lowercase().contains("access") {
-            format!("{msg}. The phone is in use by another program: stop the adb server (adb kill-server) and close Android Studio/scrcpy.")
-        } else {
-            msg
+/// The key adb itself uses (`$ANDROID_USER_HOME/adbkey`, else `~/.android/adbkey`), so a phone that already trusts this PC does not ask again.
+fn host_key() -> Result<AdbKey> {
+    let dir = match std::env::var_os("ANDROID_USER_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("cannot find the home folder")?).join(".android"),
+    };
+    let name = format!("{}@RustDroidPull", std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into()));
+    let name = KeyName::new(&name).map_err(|e| e.to_string())?;
+    let err = |e: &dyn std::fmt::Display| format!("adb key in {}: {e}", dir.display());
+    if !dir.join("adbkey").exists() {
+        // libadb 0.9 cannot create a key on Windows: its store walks the path and fails on mkdir of the drive prefix ("C:"). Write it here; the store only reads it.
+        std::fs::create_dir_all(&dir).map_err(|e| err(&e))?;
+        let key = AdbKey::generate(&mut OsRng, name).map_err(|e| err(&e))?;
+        std::fs::write(dir.join("adbkey"), key.to_pkcs8_pem().map_err(|e| err(&e))?.as_bytes()).map_err(|e| err(&e))?;
+        std::fs::write(dir.join("adbkey.pub"), key.public_key_line()).map_err(|e| err(&e))?;
+    }
+    store::load_or_generate(&dir, &mut OsRng, name).map_err(|e| err(&e))
+}
+
+/// Why connecting failed. `InUse`: another program, normally the adb server, holds the phone's USB interface.
+#[derive(Debug)]
+pub enum ConnectError {
+    InUse,
+    Failed(String),
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse => f.write_str("The phone is in use by another program: stop the adb server (adb kill-server) and close Android Studio/scrcpy."),
+            Self::Failed(e) => f.write_str(e),
         }
+    }
+}
+
+impl From<ConnectError> for String {
+    fn from(e: ConnectError) -> String {
+        e.to_string()
+    }
+}
+
+/// The host key, recording the moment the phone rejects it: the handshake then sends the public key, which puts the "Allow USB debugging?" dialog on the phone and waits until it is accepted.
+struct WatchedKey {
+    key: AdbKey,
+    prompted: Arc<AtomicBool>,
+}
+
+impl Authenticator for WatchedKey {
+    type Error = <AdbKey as Authenticator>::Error;
+
+    fn sign(&mut self, token: &[u8]) -> impl Future<Output = std::result::Result<Vec<u8>, Self::Error>> {
+        self.key.sign(token)
+    }
+
+    fn public_key(&self) -> &[u8] {
+        self.key.public_key()
+    }
+
+    fn offer_public_key(&self) -> bool {
+        self.prompted.store(true, Ordering::Relaxed);
+        true
+    }
+}
+
+pub async fn connect(serial: &str) -> std::result::Result<Conn, ConnectError> {
+    connect_watched(serial, Arc::default()).await
+}
+
+/// Like `connect`, setting `prompted` while the phone shows its USB debugging dialog (the call then waits for the user).
+pub async fn connect_watched(serial: &str, prompted: Arc<AtomicBool>) -> std::result::Result<Conn, ConnectError> {
+    let key = host_key().map_err(ConnectError::Failed)?;
+    let transport = connect_by_selector(UsbSelector::Serial(serial)).map_err(|e| match e {
+        UsbConnectError::Claim(_) => ConnectError::InUse,
+        e => ConnectError::Failed(e.to_string()),
     })?;
-    Connection::connect(transport, auth, HostBanner::Features(&[Feature::ShellV2, Feature::StatV2, Feature::LsV2, Feature::SendrecvV2]), ConnectionConfig::new())
+    Connection::connect(transport, WatchedKey { key, prompted }, HostBanner::Features(&[Feature::ShellV2, Feature::StatV2, Feature::LsV2, Feature::SendrecvV2]), ConnectionConfig::new())
         .await
-        .map_err(|e| format!("connect: {e} (unlock the phone and accept the USB debugging prompt)"))
+        .map_err(|e| ConnectError::Failed(format!("connect: {e} (unlock the phone and accept the USB debugging prompt)")))
 }
 
 /// Run a shell command and return its stdout.

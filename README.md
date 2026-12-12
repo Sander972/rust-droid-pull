@@ -7,10 +7,14 @@ Sync is one-way and incremental: only files that are new or changed on the phone
 ## Use
 
 1. Enable USB debugging on the phone and connect it with a USB cable.
-2. Make sure nothing else holds the phone: libadb claims the phone's USB interface itself, so the adb server must not be running (`adb kill-server`, and close Android Studio or scrcpy). The app detects this and offers a **Stop adb server** button.
-3. Start `RustDroidPull`, pick the phone, **Browse** to a phone folder, **Choose…** a PC folder and press **Sync to PC**.
+2. Start `RustDroidPull` and watch the connection badge at the top right. It checks USB every 2 seconds and shows:
+   - **Connected · phone name**: ready.
+   - **adb server is using the phone · click to stop it**: libadb claims the phone's USB interface itself, so the adb server must not hold it. Clicking runs `adb kill-server`; close Android Studio or scrcpy yourself.
+   - **Tap Allow on the phone's USB debugging prompt**: the phone does not trust this PC's key yet. Clicking shows the prompt again if it was dismissed.
+   - **No phone detected**, or **Connection error · click to retry** with the details under the phone list.
+3. **Browse** to a phone folder, **Choose…** a PC folder and press **Sync to PC**.
 
-The app reuses the key in `%USERPROFILE%\.android\adbkey` (`~/.android/adbkey` elsewhere), so a phone that already trusts this PC for adb does not ask again; without one, a key is created and the phone asks to allow it once. The last folders are remembered in `%APPDATA%\RustDroidPull\settings.txt`.
+The app reuses adb's own key, `%USERPROFILE%\.android\adbkey` (`~/.android/adbkey` elsewhere, or `$ANDROID_USER_HOME/adbkey` when that is set), so a phone that already trusts this PC for adb does not ask again; without one, a key is created and the phone asks to allow it once. The last folders are remembered in `%APPDATA%\RustDroidPull\settings.txt`.
 
 ## Details
 
