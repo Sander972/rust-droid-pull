@@ -1,0 +1,305 @@
+//! One-way incremental copy of a phone folder into a PC folder: new or changed files (by size and mtime) are pulled, nothing is ever deleted or written on the phone.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+use crate::adb::{self, Conn, Result};
+
+pub const RETRIES: u32 = 3;
+/// Same defaults as android-backup's exclude.txt; an `exclude.txt` next to the executable replaces them.
+pub const DEFAULT_EXCLUDES: &str = "node_modules/\nbuild/\nlogs/\n*.tmp\n*.log\n**/.*\n**/.trashed-*\n**/.thumbnails/\n";
+// ponytail: fixed per-file overhead (bytes) weighting progress/ETA so folders of tiny files don't read as 0%; calibrate if ETA drifts.
+const FILE_COST: u64 = 64 * 1024;
+const PART_SUFFIX: &str = ".rdp-part";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Connecting,
+    Scanning,
+    Copying,
+    Done,
+    Error,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub running: bool,
+    pub phase: Phase,
+    pub message: String,
+    pub total_files: u64,
+    pub done_files: u64,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub current: String,
+    pub failed: Vec<String>,
+    pub log: Vec<String>,
+    pub started: Option<Instant>,
+    /// When the job began, for the log's elapsed-time stamps.
+    pub t0: Option<Instant>,
+}
+
+impl Status {
+    /// 0..=1, weighting each file by a fixed overhead on top of its bytes.
+    pub fn progress(&self) -> f32 {
+        let total = self.total_bytes + self.total_files * FILE_COST;
+        if total == 0 {
+            return if self.phase == Phase::Done { 1.0 } else { 0.0 };
+        }
+        ((self.done_bytes + self.done_files * FILE_COST) as f64 / total as f64) as f32
+    }
+
+    /// Bytes per second since copying started.
+    pub fn speed(&self) -> Option<f64> {
+        let secs = self.started?.elapsed().as_secs_f64();
+        (self.phase == Phase::Copying && secs > 1.0).then(|| self.done_bytes as f64 / secs)
+    }
+
+    pub fn eta(&self) -> Option<Duration> {
+        let secs = self.started?.elapsed().as_secs_f64();
+        let p = self.progress() as f64;
+        (self.phase == Phase::Copying && secs > 2.0 && p > 0.0).then(|| Duration::from_secs_f64(secs * (1.0 - p) / p))
+    }
+
+    fn log(&mut self, msg: impl Into<String>) {
+        let secs = self.t0.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        self.log.push(format!("[{:02}:{:02}] {}", secs / 60, secs % 60, msg.into()));
+        if self.log.len() > 300 {
+            self.log.remove(0);
+        }
+    }
+}
+
+pub type Shared = Arc<Mutex<Status>>;
+
+fn with<R>(status: &Shared, f: impl FnOnce(&mut Status) -> R) -> R {
+    f(&mut status.lock().unwrap())
+}
+
+pub fn load_excludes() -> Gitignore {
+    let text = std::env::current_exe()
+        .ok()
+        .and_then(|exe| fs::read_to_string(exe.with_file_name("exclude.txt")).ok())
+        .unwrap_or_else(|| DEFAULT_EXCLUDES.to_string());
+    excludes_from(&text)
+}
+
+pub fn excludes_from(text: &str) -> Gitignore {
+    let mut b = GitignoreBuilder::new("");
+    for line in text.lines() {
+        let _ = b.add_line(None, line);
+    }
+    b.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// Phone file → (size, mtime), keyed by path relative to the chosen folder ("a/b.jpg").
+pub type Remote = BTreeMap<String, (u64, i64)>;
+
+async fn scan(conn: &mut Conn, root: &str, excludes: &Gitignore) -> Result<Remote> {
+    let mut files = Remote::new();
+    let mut stack = vec![String::new()];
+    while let Some(rel_dir) = stack.pop() {
+        let dir = if rel_dir.is_empty() { root.to_string() } else { format!("{root}/{rel_dir}") };
+        for e in adb::list_dir(conn, &dir).await? {
+            let rel = if rel_dir.is_empty() { e.name.clone() } else { format!("{rel_dir}/{}", e.name) };
+            if excludes.matched(&rel, e.is_dir).is_ignore() {
+                continue;
+            }
+            if e.is_dir {
+                stack.push(rel);
+            } else {
+                files.insert(rel, (e.size, e.mtime));
+            }
+        }
+    }
+    Ok(files)
+}
+
+pub fn local_path(pc_dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(pc_dir.to_path_buf(), |p, part| p.join(part))
+}
+
+/// A file needs pulling unless the PC copy has the same size and an mtime within 2 s (FAT/exFAT store 2 s steps).
+pub fn needs_pull(local: &Path, size: u64, mtime: i64) -> bool {
+    let Ok(meta) = fs::metadata(local) else { return true };
+    let local_mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    meta.len() != size || local_mtime.is_none_or(|t| (t - mtime).abs() > 2)
+}
+
+/// Stream one file into `<name>.rdp-part`, then rename it into place and stamp the phone's mtime, so a broken transfer never leaves a half file that looks complete.
+async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, status: &Shared, base: u64) -> Result<()> {
+    if let Some(parent) = local.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let mut part_name = local.file_name().unwrap_or_default().to_os_string();
+    part_name.push(PART_SUFFIX);
+    let part = local.with_file_name(part_name);
+    let result = async {
+        let mut file = fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut session = libadb::sync::open(conn, &mut buf).await.map_err(|e| format!("sync: {e}"))?;
+        session.recv_start(remote).await.map_err(|e| format!("read {remote}: {e}"))?;
+        let mut got = 0u64;
+        while let Some(chunk) = session.recv_next().await.map_err(|e| format!("read {remote}: {e}"))? {
+            file.write_all(chunk).map_err(|e| format!("write {}: {e}", part.display()))?;
+            got += chunk.len() as u64;
+            with(status, |s| s.done_bytes = base + got);
+        }
+        session.quit().await.map_err(|e| format!("sync quit: {e}"))?;
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64)).map_err(|e| format!("set time: {e}"))?;
+        drop(file);
+        fs::rename(&part, local).map_err(|e| format!("rename to {}: {e}", local.display()))
+    }
+    .await;
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+pub struct Job {
+    pub serial: String,
+    pub phone_dir: String,
+    pub pc_dir: PathBuf,
+}
+
+/// Run a sync on its own thread and runtime, reporting into `status`.
+pub fn start(job: Job, status: Shared) -> bool {
+    {
+        let mut s = status.lock().unwrap();
+        if s.running {
+            return false;
+        }
+        *s = Status { running: true, phase: Phase::Connecting, t0: Some(Instant::now()), ..Default::default() };
+    }
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let result = rt.block_on(run(&job, &status));
+        with(&status, |s| {
+            if let Err(e) = result {
+                s.phase = Phase::Error;
+                s.message = e.clone();
+                s.log(format!("error: {e}"));
+            }
+            s.running = false;
+            s.current.clear();
+        });
+    });
+    true
+}
+
+async fn run(job: &Job, status: &Shared) -> Result<()> {
+    let root = match job.phone_dir.trim_end_matches('/') {
+        "" => "/".to_string(),
+        r => r.to_string(),
+    };
+    with(status, |s| s.log(format!("Connecting to {}", job.serial)));
+    let mut conn = adb::connect(&job.serial).await?;
+    with(status, |s| {
+        s.phase = Phase::Scanning;
+        s.message = format!("Scanning {root} ...");
+        s.log(format!("Scanning {root}"));
+    });
+    let files = scan(&mut conn, &root, &load_excludes()).await?;
+    let todo: Vec<(&String, &(u64, i64))> = files.iter().filter(|(rel, (size, mtime))| needs_pull(&local_path(&job.pc_dir, rel), *size, *mtime)).collect();
+    let total: u64 = todo.iter().map(|(_, (size, _))| size).sum();
+    with(status, |s| {
+        s.log(format!("{} files on phone, {} new/changed ({:.1} MB)", files.len(), todo.len(), total as f64 / 1e6));
+        s.phase = Phase::Copying;
+        s.message.clear();
+        s.started = Some(Instant::now());
+        s.total_files = todo.len() as u64;
+        s.total_bytes = total;
+    });
+
+    let mut conn = Some(conn);
+    let mut done = 0u64;
+    for (rel, &(size, mtime)) in todo {
+        let remote = format!("{}/{rel}", root.trim_end_matches('/'));
+        let local = local_path(&job.pc_dir, rel);
+        with(status, |s| s.current = remote.clone());
+        for attempt in 1..=RETRIES {
+            let result = match conn.as_mut() {
+                Some(c) => pull_file(c, &remote, &local, mtime, status, done).await,
+                None => Err("phone not connected".into()),
+            };
+            let Err(e) = result else { break };
+            with(status, |s| s.log(format!("attempt {attempt}/{RETRIES} failed: {rel}: {e}")));
+            if attempt == RETRIES {
+                with(status, |s| s.failed.push(rel.clone()));
+                break;
+            }
+            // The connection may be dead after a transfer error (cable, screen lock, adbd restart): start a fresh one.
+            conn = None;
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            match adb::connect(&job.serial).await {
+                Ok(c) => conn = Some(c),
+                Err(e) => with(status, |s| s.log(format!("reconnect failed: {e}"))),
+            }
+        }
+        if conn.is_none() {
+            return Err("Lost the phone. Reconnect it and press Retry: files already copied are skipped.".into());
+        }
+        done += size;
+        with(status, |s| {
+            s.done_bytes = done;
+            s.done_files += 1;
+        });
+    }
+    with(status, |s| {
+        s.phase = Phase::Done;
+        s.message = format!("Done. {} copied, {} failed.", s.total_files - s.failed.len() as u64, s.failed.len());
+        let m = s.message.clone();
+        s.log(m);
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_excludes_match_like_android_backup() {
+        let ex = excludes_from(DEFAULT_EXCLUDES);
+        assert!(ex.matched(".thumbnails", true).is_ignore());
+        assert!(ex.matched("Camera/.hidden.jpg", false).is_ignore());
+        assert!(ex.matched("a/.trashed-123-x.jpg", false).is_ignore());
+        assert!(ex.matched("x.tmp", false).is_ignore());
+        assert!(!ex.matched("Camera/IMG_1.jpg", false).is_ignore());
+        assert!(!ex.matched("città è/照片.jpg", false).is_ignore());
+    }
+
+    #[test]
+    fn needs_pull_compares_size_and_mtime() {
+        let dir = std::env::temp_dir().join(format!("rdp-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        assert!(needs_pull(&f, 3, 1_700_000_000), "missing file");
+        let file = fs::File::create(&f).unwrap();
+        file.set_len(3).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+        drop(file);
+        assert!(!needs_pull(&f, 3, 1_700_000_000));
+        assert!(!needs_pull(&f, 3, 1_700_000_002), "2 s tolerance");
+        assert!(needs_pull(&f, 3, 1_700_000_010), "mtime changed");
+        assert!(needs_pull(&f, 4, 1_700_000_000), "size changed");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn progress_counts_files_and_bytes() {
+        let mut s = Status { phase: Phase::Copying, total_files: 2, total_bytes: 0, ..Default::default() };
+        assert_eq!(s.progress(), 0.0);
+        s.done_files = 1;
+        assert_eq!(s.progress(), 0.5, "tiny files still move the bar");
+        assert_eq!(local_path(Path::new("D:/x"), "a/b c.jpg"), Path::new("D:/x").join("a").join("b c.jpg"));
+    }
+}

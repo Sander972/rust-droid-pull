@@ -1,0 +1,22 @@
+[package]
+name = "rust-droid-pull"
+version = "0.1.0"
+edition = "2024"
+description = "RustDroidPull: copy a folder from an Android phone to the PC over USB, incrementally, with progress, ETA and retry"
+license = "MIT"
+
+[lib]
+name = "rust_droid_pull"
+path = "src/lib.rs"
+
+[[bin]]
+name = "RustDroidPull"
+path = "src/main.rs"
+
+[dependencies]
+libadb = { version = "0.9", features = ["tokio", "nusb", "host-keys"] }
+nusb = "0.1"
+tokio = { version = "1", features = ["rt", "time"] }
+ignore = "0.4"
+gpui = "0.3"
+gpui_platform = "0.3"
