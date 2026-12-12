@@ -40,3 +40,5 @@ cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync with progress ou
 ```
 
 Both examples need a connected phone and a stopped adb server.
+
+See [HANDOFF.md](HANDOFF.md) for the design, decisions, test procedures and open items.
