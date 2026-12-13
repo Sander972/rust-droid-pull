@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
-use rust_droid_pull::storage::{self, Node, SharedScan};
+use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
 
 const BG: u32 = 0x15171a;
@@ -53,6 +53,13 @@ enum Page {
     Storage,
 }
 
+/// The open delete confirmation; `backup` arrives from a background check.
+struct Confirm {
+    items: Vec<String>,
+    size: u64,
+    backup: Option<storage::Backup>,
+}
+
 type BadgeAction = fn(&mut RustDroidPull, &mut Context<RustDroidPull>);
 
 struct RustDroidPull {
@@ -74,6 +81,10 @@ struct RustDroidPull {
     zoom: Vec<String>,
     /// Where the chart was last painted, for turning a click into a slice.
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Paths relative to /sdcard queued for deletion.
+    trash: Vec<String>,
+    confirm: Option<Confirm>,
+    deletion: SharedDeletion,
     /// Whether the last frame showed a running sync; the poll keeps redrawing until a frame shows it finished.
     shown_running: bool,
     _poll: Task<()>,
@@ -124,7 +135,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, phone_dir, pc_dir, browser: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), shown_running: false, _poll: poll, _watch: watch }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, phone_dir, pc_dir, browser: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, _poll: poll, _watch: watch }
     }
 
     fn save(&self) {
@@ -135,15 +146,18 @@ impl RustDroidPull {
         }
     }
 
-    /// Whether a sync or a storage scan holds the phone.
+    /// Whether a sync, a storage scan or a deletion holds the phone.
     fn running(&self) -> bool {
-        self.status.lock().unwrap().running || self.scan.lock().unwrap().running
+        self.status.lock().unwrap().running || self.scan.lock().unwrap().running || self.deletion.lock().unwrap().running
     }
 
     fn reset_scan(&mut self) {
-        if !self.scan.lock().unwrap().running {
+        if !self.running() {
             *self.scan.lock().unwrap() = storage::Scan::default();
+            *self.deletion.lock().unwrap() = storage::Deletion::default();
             self.zoom.clear();
+            self.trash.clear();
+            self.confirm = None;
         }
     }
 
@@ -312,6 +326,8 @@ impl RustDroidPull {
         }
         self.browser = None;
         self.zoom.clear();
+        self.trash.clear();
+        *self.deletion.lock().unwrap() = storage::Deletion::default();
         storage::start(serial, self.scan.clone());
         cx.notify();
     }
@@ -354,13 +370,179 @@ impl RustDroidPull {
         cx.notify();
     }
 
+    /// Open the confirmation for the whole delete list and check the PC copies in the background.
+    fn open_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.scan.lock().unwrap().tree.clone() else { return };
+        let items = self.trash.clone();
+        let size = items.iter().filter_map(|p| tree.find(p)).map(|n| n.size).sum();
+        self.confirm = Some(Confirm { items: items.clone(), size, backup: None });
+        let (phone_dir, pc_dir) = (self.phone_dir.clone(), self.pc_dir.clone());
+        cx.spawn(async move |this, cx| {
+            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &phone_dir, pc_dir.as_deref()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(c) = this.confirm.as_mut() {
+                    c.backup = Some(backup);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_now(&mut self, cx: &mut Context<Self>) {
+        let Some(serial) = self.serial() else { return };
+        if self.running() || self.link != Link::Connected || self.check.is_some() {
+            return;
+        }
+        if let Some(c) = self.confirm.take() {
+            storage::delete(serial, c.items, self.deletion.clone(), self.scan.clone());
+        }
+        cx.notify();
+    }
+
+    fn confirm_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let c = self.confirm.as_ref()?;
+        let n = c.items.len();
+        let backup = match &c.backup {
+            None => div().text_color(rgb(MUTED)).child("Checking which files are already on the PC…"),
+            Some(b) if b.missing == 0 => div().text_color(rgb(ACCENT)).child(format!("All {} files are on the PC ✓", b.files)),
+            Some(_) if self.pc_dir.is_none() => div().text_color(rgb(WARN)).child("No PC folder is chosen on the Sync page, so none of these files is known to be on the PC."),
+            Some(b) => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_color(rgb(WARN))
+                .child(format!("{} of {} files ({}) are only on the phone, not in the PC folder of the Sync page:", b.missing, b.files, human(b.missing_bytes)))
+                .children(b.examples.iter().map(|e| div().pl_3().text_sm().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(e.clone())))
+                .when(b.missing > b.examples.len() as u64, |d| d.child(div().pl_3().text_sm().child("…"))),
+        };
+        let unsafe_delete = c.backup.as_ref().is_some_and(|b| b.missing > 0);
+        let can_delete = c.backup.is_some() && !self.running() && self.link == Link::Connected && self.check.is_none();
+        Some(
+            div().id("confirm-backdrop").occlude().absolute().top_0().left_0().size_full().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.6)).child(
+                card()
+                    .id("confirm")
+                    .role(Role::AlertDialog)
+                    .w(px(520.))
+                    .gap_3()
+                    .p_6()
+                    .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("Delete {n} item{} ({}) from the phone?", if n == 1 { "" } else { "s" }, human(c.size))))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child("They are removed for good: deleting over USB skips the phone's recycle bin."))
+                    .child(backup)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .pt_2()
+                            .child(button("cancel-delete", "Cancel", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })))
+                            .child(danger(button("confirm-delete", if unsafe_delete { "Delete anyway" } else { "Delete" }, false, can_delete)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if this.confirm.as_ref().is_some_and(|c| c.backup.is_some()) {
+                                    this.delete_now(cx)
+                                }
+                            }))),
+                    ),
+            ),
+        )
+    }
+
+    /// The delete list under the chart: queued items, the running deletion with Stop, and the last result.
+    fn delete_card(&self, tree: &Node, can_use_phone: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let del = self.deletion.lock().unwrap().clone();
+        if self.trash.is_empty() && del.total == 0 {
+            return None;
+        }
+        let total: u64 = self.trash.iter().filter_map(|p| tree.find(p)).map(|n| n.size).sum();
+        let rows = self.trash.iter().enumerate().map(|(i, rel)| {
+            let reason = del.failed.iter().find(|(p, _)| p == rel).map(|(_, r)| r.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(rel.clone())).when_some(reason, |d, r| d.child(div().text_xs().text_color(rgb(BAD)).child(r))))
+                .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(tree.find(rel).map(|n| human(n.size)).unwrap_or_default()))
+                .child(
+                    div()
+                        .id(("unqueue", i))
+                        .role(Role::Button)
+                        .aria_label("Remove from the delete list")
+                        .flex_none()
+                        .px_2()
+                        .rounded_md()
+                        .text_color(rgb(MUTED))
+                        .when(!del.running, |d| {
+                            d.cursor_pointer().hover(|st| st.text_color(rgb(FG)).bg(rgb(BG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if !this.deletion.lock().unwrap().running && i < this.trash.len() {
+                                    this.trash.remove(i);
+                                    cx.notify();
+                                }
+                            }))
+                        })
+                        .child("×"),
+                )
+        });
+        let summary = if del.running {
+            Some(div().text_sm().text_color(rgb(MUTED)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("Deleting {} of {}: {}", del.done + 1, del.total, del.current)))
+        } else if let Some(e) = &del.error {
+            Some(div().text_sm().text_color(rgb(BAD)).child(format!("Deleting stopped: {e}")))
+        } else if del.total > 0 {
+            let deleted = del.done - del.failed.len().min(del.done);
+            let text = if del.stopped { format!("Stopped: {deleted} of {} items deleted.", del.total) } else { format!("{deleted} of {} items deleted.", del.total) };
+            Some(div().text_sm().text_color(rgb(if del.failed.is_empty() { MUTED } else { BAD })).child(text))
+        } else {
+            None
+        };
+        let actions = if del.running {
+            div().flex().gap_2().child(button("stop-delete", "Stop", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                storage::stop_delete(&this.deletion);
+                cx.notify();
+            })))
+        } else {
+            div()
+                .flex()
+                .gap_2()
+                .child(button("clear-trash", "Clear", false, !self.trash.is_empty()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.trash.clear();
+                    cx.notify();
+                })))
+                .child(danger(button("delete-all", "Delete all…", false, can_use_phone && !self.trash.is_empty())).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if !this.trash.is_empty() && !this.running() {
+                        this.open_confirm(cx)
+                    }
+                })))
+        };
+        Some(
+            card()
+                .child(div().flex().items_center().gap_3().child(div().flex_1().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("Delete list · {} item{}", self.trash.len(), if self.trash.len() == 1 { "" } else { "s" }))).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(human(total))))
+                .child(div().id("trash-list").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(rows))
+                .children(summary)
+                .child(div().flex().justify_end().child(actions)),
+        )
+    }
+
     fn storage_page(&mut self, can_use_phone: bool, cx: &mut Context<Self>) -> gpui::Div {
         let scan = self.scan.lock().unwrap().clone();
-        let scan_button = button("scan", if scan.tree.is_some() { "Rescan" } else { "Scan phone" }, scan.tree.is_none(), can_use_phone).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_phone(cx)));
+        let scan_button = if scan.running {
+            button("scan", "Stop", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                storage::stop(&this.scan);
+                cx.notify();
+            }))
+        } else {
+            button("scan", if scan.tree.is_some() { "Rescan" } else { "Scan phone" }, scan.tree.is_none(), can_use_phone).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_phone(cx)))
+        };
         let status = match (&scan.error, scan.running) {
             (Some(e), _) => Some(div().text_sm().text_color(rgb(BAD)).child(e.clone())),
             (None, true) if scan.tree.is_none() => Some(div().text_sm().text_color(rgb(MUTED)).child("Measuring the phone…")),
             (None, true) => Some(div().text_sm().text_color(rgb(MUTED)).child(format!("Quick estimate shown · measuring every folder for exact sizes: {} folders so far", scan.folders))),
+            (None, false) if scan.stopped => Some(div().text_sm().text_color(rgb(MUTED)).child("Stopped: sizes are the quick estimate and files are not listed. Rescan for exact sizes.")),
             (None, false) => None,
         };
         let Some(tree) = scan.tree.clone() else {
@@ -369,6 +551,11 @@ impl RustDroidPull {
         let mut zoom = std::mem::take(&mut self.zoom);
         let node = shown(&tree, &mut zoom);
         self.zoom = zoom.clone();
+        if scan.exact {
+            self.trash.retain(|p| tree.find(p).is_some()); // deleted items leave the list
+        }
+        let here = zoom.join("/");
+        let rel_of = |name: &str| if here.is_empty() { name.to_string() } else { format!("{here}/{name}") };
         let at_root = zoom.is_empty();
         let full = chart_full(&scan, node, at_root);
         let per_angle = TAU / full.max(1) as f32;
@@ -378,6 +565,18 @@ impl RustDroidPull {
             _ => (0, 0),
         };
         let slices = storage::slices(node, full, RINGS);
+        // Queued slices are drawn faded.
+        let faded: Vec<bool> = slices
+            .iter()
+            .map(|sl| {
+                let mut n = node;
+                let names: Vec<&str> = sl.path.iter().map(|&i| {
+                    n = &n.children[i];
+                    n.name.as_str()
+                }).collect();
+                storage::covered(&self.trash, &rel_of(&names.join("/")))
+            })
+            .collect();
         let system_arc = (node.size as f32 * per_angle, (node.size + system) as f32 * per_angle);
         let free_from = (free > 0).then_some(TAU - free as f32 * per_angle);
         let bounds_cell = self.chart_bounds.clone();
@@ -395,11 +594,15 @@ impl RustDroidPull {
                 {
                     window.paint_path(p, hsla(260. / 360., 0.12, 0.32, 1.));
                 }
-                for s in &slices {
+                for (s, &faded) in slices.iter().zip(&faded) {
                     let pad = ((s.a1 - s.a0) * 0.1).min(0.004);
                     let r0 = R0 + s.depth as f32 * RING + 1.;
                     if let Some(p) = ring_path(c, r0, r0 + RING - 2., s.a0 + pad, s.a1 - pad) {
-                        window.paint_path(p, slice_color(s.path[0], s.depth));
+                        let mut color = slice_color(s.path[0], s.depth);
+                        if faded {
+                            color.a = 0.22;
+                        }
+                        window.paint_path(p, color);
                     }
                 }
                 if let Some(p) = ring_path(c, 0., R0 - 4., 0., TAU) {
@@ -445,9 +648,12 @@ impl RustDroidPull {
                 }))
         }));
 
-        const SHOWN: usize = 14;
+        // ponytail: the list stops at the 300 biggest items (sorted biggest first), enough to pick what is worth deleting; a virtual list if whole huge folders must be browsed file by file.
+        const SHOWN: usize = 300;
         let rows = node.children.iter().take(SHOWN).enumerate().map(|(i, c)| {
             let name = c.name.clone();
+            let rel = rel_of(&c.name);
+            let queued = storage::covered(&self.trash, &rel);
             div()
                 .id(("item", i))
                 .flex()
@@ -465,6 +671,27 @@ impl RustDroidPull {
                 .child(div().flex_none().size(px(10.)).rounded_full().bg(slice_color(i, 0)))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(c.name.clone()))
                 .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(human(c.size)))
+                .when(scan.exact, |d| {
+                    d.child(
+                        div()
+                            .id(("queue", i))
+                            .role(Role::Button)
+                            .aria_label(if queued { "In the delete list" } else { "Add to the delete list" })
+                            .flex_none()
+                            .w(px(24.))
+                            .flex()
+                            .justify_center()
+                            .rounded_md()
+                            .text_color(rgb(if queued { BAD } else { MUTED }))
+                            .when(!queued, |d| d.cursor_pointer().hover(|st| st.text_color(rgb(FG)).bg(rgb(CARD))))
+                            .child(if queued { "✓" } else { "+" })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation(); // do not also open the folder
+                                storage::add_to_list(&mut this.trash, &rel);
+                                cx.notify();
+                            })),
+                    )
+                })
         });
         let rest = &node.children[node.children.len().min(SHOWN)..];
         let line = |name: String, size: u64| div().flex().gap_2().px_2().text_sm().text_color(rgb(MUTED)).child(div().flex_1().child(name)).child(human(size));
@@ -473,12 +700,28 @@ impl RustDroidPull {
             .min_w_0()
             .child(div().flex().items_start().gap_3().child(div().flex_1().min_w_0().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).whitespace_nowrap().overflow_hidden().text_ellipsis().child(node.name.clone())).child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(human(node.size))))
             .child(label_text(if scan.exact { format!("{} files · {} item{}", node.files, node.children.len(), if node.children.len() == 1 { "" } else { "s" }) } else { format!("{} folders · quick estimate", node.children.len()) }))
-            .child(div().flex().gap_2().pb_2().child(button("use-source", "Use as sync source", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_as_source(cx)))))
-            .children(rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .pb_2()
+                    .child(button("use-source", "Use as sync source", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_as_source(cx))))
+                    .when(scan.exact && !at_root, |d| {
+                        let queued = storage::covered(&self.trash, &here);
+                        let here = here.clone();
+                        d.child(button("queue-folder", if queued { "In the delete list" } else { "Add folder to delete list" }, false, !queued).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            storage::add_to_list(&mut this.trash, &here);
+                            cx.notify();
+                        })))
+                    }),
+            )
+            .child(div().id("items").flex().flex_col().max_h(px(360.)).overflow_y_scroll().children(rows))
             .when(!rest.is_empty(), |d| d.child(line(format!("{} more items", rest.len()), rest.iter().map(|c| c.size).sum())))
             .when(at_root && scan.disk.is_some(), |d| d.child(div().mt_2().border_t_1().border_color(rgb(LINE))).child(line("System and apps".into(), system)).child(line("Free space".into(), free)));
 
-        div().flex().flex_col().gap_4().child(div().flex().items_center().gap_4().child(crumbs).child(scan_button)).children(status).child(div().flex().items_start().gap_6().child(chart).child(panel))
+        let delete_card = self.delete_card(&tree, can_use_phone, cx);
+        div().flex().flex_col().gap_4().child(div().flex().items_center().gap_4().child(crumbs).child(scan_button)).children(status).child(div().flex().items_start().gap_6().child(chart).child(panel)).children(delete_card)
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -507,6 +750,11 @@ fn button(id: &'static str, label: impl Into<SharedString>, primary: bool, enabl
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
         .when(!enabled, |d| d.opacity(0.45))
         .child(label)
+}
+
+/// Restyle a button as destructive (red).
+fn danger(b: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    b.bg(rgb(BAD)).border_color(rgb(BAD)).text_color(rgb(0xffffff)).font_weight(gpui::FontWeight::SEMIBOLD)
 }
 
 fn label_text(text: String) -> gpui::Div {
@@ -737,8 +985,10 @@ impl Render for RustDroidPull {
 
         let progress = s.progress().clamp(0.0, 1.0);
         let pc_text = self.pc_dir.as_ref().map(|p| p.display().to_string());
+        let dialog = self.confirm_dialog(cx);
 
         div()
+            .relative()
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(FG))
@@ -780,12 +1030,19 @@ impl Render for RustDroidPull {
                                     .items_center()
                                     .gap_3()
                                     .pt_2()
-                                    .child(button("sync", "Sync to PC", true, can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if !this.running() && this.link == Link::Connected && this.check.is_none() {
-                                            this.sync(cx)
-                                        }
-                                    })))
-                                    .when(!running && (!s.failed.is_empty() || s.phase == Phase::Error), |d| {
+                                    .child(if running {
+                                        button("stop-sync", "Stop", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            sync::stop(&this.status);
+                                            cx.notify();
+                                        }))
+                                    } else {
+                                        button("sync", "Sync to PC", true, can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            if !this.running() && this.link == Link::Connected && this.check.is_none() {
+                                                this.sync(cx)
+                                            }
+                                        }))
+                                    })
+                                    .when(!running && (!s.failed.is_empty() || matches!(s.phase, Phase::Error | Phase::Stopped)), |d| {
                                         // Sync is incremental, so retrying is just syncing again: only what is still missing gets copied.
                                         d.child(button("retry", "Retry", false, can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             if !this.running() && this.link == Link::Connected && this.check.is_none() {
@@ -846,6 +1103,7 @@ impl Render for RustDroidPull {
                             }),
                     )),
             )
+            .children(dialog)
     }
 }
 

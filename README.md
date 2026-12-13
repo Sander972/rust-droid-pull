@@ -2,7 +2,7 @@
 
 Copy a folder from an Android phone to a folder on your PC over USB, with progress, speed, ETA and retry. A native desktop app written in Rust: [GPUI](https://gpui.rs) for the window, [libadb](https://crates.io/crates/libadb) to talk to the phone directly over USB, no `adb.exe` needed.
 
-Sync is one-way and incremental: only files that are new or changed on the phone (different size, or modification time off by more than 2 s) are copied. Nothing on the phone is changed or deleted, and nothing on the PC is deleted; a PC copy that differs from the phone's is overwritten.
+Sync is one-way and incremental: only files that are new or changed on the phone (different size, or modification time off by more than 2 s) are copied. Nothing on the phone is changed or deleted, and nothing on the PC is deleted; a PC copy that differs from the phone's is overwritten. The only thing that deletes on the phone is the Storage page's delete list, after a confirmation that says which files are not yet on the PC.
 
 ## Use
 

@@ -2,10 +2,13 @@
 
 use std::f64::consts::TAU;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::adb::{self, Conn, Result};
+use crate::sync;
 
 pub const ROOT: &str = "/sdcard";
 /// Slices narrower than this (radians, about 1°) are not drawn; the side panel still counts them.
@@ -19,6 +22,8 @@ pub struct Node {
     pub is_dir: bool,
     /// Files inside (only known after the exact walk).
     pub files: u64,
+    /// Modification time of a file (only known after the exact walk).
+    pub mtime: i64,
     pub children: Vec<Node>,
 }
 
@@ -27,6 +32,89 @@ impl Node {
         self.children.sort_by_key(|c| std::cmp::Reverse(c.size));
         self.children.iter_mut().for_each(Node::sort);
     }
+
+    /// The node at `rel` ("DCIM/Camera/x.jpg"), relative to this one.
+    pub fn find(&self, rel: &str) -> Option<&Node> {
+        rel.split('/').filter(|p| !p.is_empty()).try_fold(self, |n, part| n.children.iter().find(|c| c.name == part))
+    }
+
+    /// Take the node at `rel` out of the tree, subtracting its size and file count from every folder above it.
+    pub fn remove(&mut self, rel: &str) -> Option<Node> {
+        let (first, rest) = rel.split_once('/').map_or((rel, None), |(a, b)| (a, Some(b)));
+        let i = self.children.iter().position(|c| c.name == first)?;
+        let gone = match rest {
+            None => self.children.remove(i),
+            Some(rest) => self.children[i].remove(rest)?,
+        };
+        self.size = self.size.saturating_sub(gone.size);
+        self.files = self.files.saturating_sub(gone.files);
+        Some(gone)
+    }
+
+    /// Call `f(rel, file)` for every file at or below this node, `rel` being this node's path.
+    fn each_file(&self, rel: &str, f: &mut impl FnMut(&str, &Node)) {
+        if !self.is_dir {
+            return f(rel, self);
+        }
+        for c in &self.children {
+            c.each_file(&format!("{rel}/{}", c.name), f);
+        }
+    }
+}
+
+/// Whether `rel` is `dir` or lies inside it (paths relative to /sdcard).
+fn inside(rel: &str, dir: &str) -> bool {
+    rel == dir || rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Whether `rel` is already in the delete list, itself or through a folder above it.
+pub fn covered(list: &[String], rel: &str) -> bool {
+    list.iter().any(|p| inside(rel, p))
+}
+
+/// Add `rel` to the delete list; a folder replaces the queued items inside it. /sdcard itself is never added.
+pub fn add_to_list(list: &mut Vec<String>, rel: &str) {
+    if rel.is_empty() || covered(list, rel) {
+        return;
+    }
+    list.retain(|p| !inside(p, rel));
+    list.push(rel.into());
+}
+
+/// What the delete confirmation says about the PC copy.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backup {
+    pub files: u64,
+    /// Files with no matching copy on the PC.
+    pub missing: u64,
+    pub missing_bytes: u64,
+    /// The first few missing files, for the dialog.
+    pub examples: Vec<String>,
+}
+
+/// Which files under `items` (paths relative to /sdcard) are not on the PC, judged like a sync: inside the Sync phone folder, with a PC copy of the same size and mtime.
+pub fn backup(tree: &Node, items: &[String], phone_dir: &str, pc_dir: Option<&Path>) -> Backup {
+    let synced = match phone_dir.trim_end_matches('/') {
+        d if d == ROOT => Some(""),
+        d => d.strip_prefix(ROOT).and_then(|r| r.strip_prefix('/')),
+    };
+    let mut b = Backup::default();
+    for item in items {
+        let Some(node) = tree.find(item) else { continue };
+        node.each_file(item, &mut |rel, file| {
+            b.files += 1;
+            let in_sync = synced.and_then(|base| if base.is_empty() { Some(rel) } else { rel.strip_prefix(base)?.strip_prefix('/') });
+            let on_pc = matches!((in_sync, pc_dir), (Some(r), Some(pc)) if !sync::needs_pull(&sync::local_path(pc, r), file.size, file.mtime));
+            if !on_pc {
+                b.missing += 1;
+                b.missing_bytes += file.size;
+                if b.examples.len() < 5 {
+                    b.examples.push(rel.to_string());
+                }
+            }
+        });
+    }
+    b
 }
 
 #[derive(Clone, Debug, Default)]
@@ -39,9 +127,16 @@ pub struct Scan {
     /// (total, free) bytes of the storage `/sdcard` lives on.
     pub disk: Option<(u64, u64)>,
     pub error: Option<String>,
+    /// The user pressed Stop: the tree is the quick estimate.
+    pub stopped: bool,
+    pub cancel: Arc<AtomicBool>,
 }
 
 pub type SharedScan = Arc<Mutex<Scan>>;
+
+pub fn stop(status: &SharedScan) {
+    status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
+}
 
 fn with<R>(status: &SharedScan, f: impl FnOnce(&mut Scan) -> R) -> R {
     f(&mut status.lock().unwrap())
@@ -128,7 +223,8 @@ pub fn start(serial: String, status: SharedScan) -> bool {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
         let result = rt.block_on(run(&serial, &status));
         with(&status, |s| {
-            s.error = result.err();
+            s.stopped = result.is_err() && s.cancel.load(Ordering::Relaxed);
+            s.error = if s.stopped { None } else { result.err() };
             s.running = false;
         });
     });
@@ -155,17 +251,98 @@ async fn run(serial: &str, status: &SharedScan) -> Result<()> {
 /// Every file and folder below `path`, sizes summed upwards. Hidden folders and thumbnails are included: they take real space.
 fn walk<'a>(conn: &'a mut Conn, path: String, name: String, status: &'a SharedScan) -> Pin<Box<dyn Future<Output = Result<Node>> + 'a>> {
     Box::pin(async move {
+        if with(status, |s| s.cancel.load(Ordering::Relaxed)) {
+            return Err("stopped".into());
+        }
         let entries = adb::list_dir(conn, &path).await?;
         with(status, |s| s.folders += 1);
         let mut node = Node { name, is_dir: true, ..Default::default() };
         for e in entries {
-            let child = if e.is_dir { walk(conn, format!("{path}/{}", e.name), e.name, status).await? } else { Node { name: e.name, size: e.size, files: 1, ..Default::default() } };
+            let child = if e.is_dir { walk(conn, format!("{path}/{}", e.name), e.name, status).await? } else { Node { name: e.name, size: e.size, files: 1, mtime: e.mtime, ..Default::default() } };
             node.size += child.size;
             node.files += child.files;
             node.children.push(child);
         }
         Ok(node)
     })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Deletion {
+    pub running: bool,
+    pub total: usize,
+    pub done: usize,
+    pub current: String,
+    /// (path, reason) of items that are still on the phone.
+    pub failed: Vec<(String, String)>,
+    pub error: Option<String>,
+    pub stopped: bool,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub type SharedDeletion = Arc<Mutex<Deletion>>;
+
+pub fn stop_delete(status: &SharedDeletion) {
+    status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
+}
+
+/// A string as one single-quoted shell word.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Delete `items` (paths relative to /sdcard) from the phone on their own thread, one by one; each deleted item leaves `scan`'s tree. Returns false if a deletion is already running.
+pub fn delete(serial: String, items: Vec<String>, status: SharedDeletion, scan: SharedScan) -> bool {
+    {
+        let mut s = status.lock().unwrap();
+        if s.running {
+            return false;
+        }
+        *s = Deletion { running: true, total: items.len(), ..Default::default() };
+    }
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let result = rt.block_on(run_delete(&serial, &items, &status, &scan));
+        let mut s = status.lock().unwrap();
+        s.error = result.err();
+        s.stopped = s.cancel.load(Ordering::Relaxed);
+        s.running = false;
+        s.current.clear();
+    });
+    true
+}
+
+async fn run_delete(serial: &str, items: &[String], status: &SharedDeletion, scan: &SharedScan) -> Result<()> {
+    let mut conn = adb::connect(serial).await?;
+    for (i, rel) in items.iter().enumerate() {
+        {
+            let mut s = status.lock().unwrap();
+            if s.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            s.done = i;
+            s.current = rel.clone();
+        }
+        // Never let an empty or relative-looking path turn into `rm -rf /sdcard` or a path outside it.
+        if rel.is_empty() || rel.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            status.lock().unwrap().failed.push((rel.clone(), "not a path inside /sdcard".into()));
+            continue;
+        }
+        let q = quote(&format!("{ROOT}/{rel}"));
+        if adb::shell(&mut conn, &format!("rm -rf -- {q}; [ -e {q} ] && echo left")).await?.is_empty() {
+            with(scan, |s| {
+                if let Some(tree) = s.tree.as_mut()
+                    && let Some(gone) = Arc::make_mut(tree).remove(rel)
+                {
+                    s.disk = s.disk.map(|(total, free)| (total, free + gone.size));
+                }
+            });
+        } else {
+            status.lock().unwrap().failed.push((rel.clone(), "the phone refused to delete it".into()));
+        }
+        status.lock().unwrap().done = i + 1;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -181,6 +358,55 @@ mod tests {
         assert_eq!(names, ["Movies", "DCIM", "città è"]);
         assert_eq!(t.children[1].children.iter().map(|c| (c.name.as_str(), c.size)).collect::<Vec<_>>(), [("Camera", 100 * 1024), (".thumbnails", 4 * 1024)]);
         assert_eq!(t.children[2].children[0].name, "中文 dir");
+    }
+
+    fn leaf(name: &str, size: u64) -> Node {
+        Node { name: name.into(), size, files: 1, mtime: 1_700_000_000, ..Default::default() }
+    }
+
+    fn dir(name: &str, children: Vec<Node>) -> Node {
+        Node { name: name.into(), size: children.iter().map(|c| c.size).sum(), files: children.iter().map(|c| c.files).sum(), is_dir: true, children, ..Default::default() }
+    }
+
+    #[test]
+    fn delete_list_and_tree_removal() {
+        let mut list = vec![];
+        add_to_list(&mut list, "DCIM/Camera/a.jpg");
+        add_to_list(&mut list, "DCIM/Cam");
+        add_to_list(&mut list, "");
+        assert_eq!(list, ["DCIM/Camera/a.jpg", "DCIM/Cam"]);
+        add_to_list(&mut list, "DCIM/Camera");
+        assert_eq!(list, ["DCIM/Cam", "DCIM/Camera"], "the folder replaces the file inside it");
+        add_to_list(&mut list, "DCIM/Camera/b.jpg");
+        assert_eq!(list.len(), 2, "already covered by its folder");
+        assert!(covered(&list, "DCIM/Camera/x/y.jpg") && !covered(&list, "DCIM") && !covered(&list, "DCIM/Camera2"));
+
+        let mut root = dir("sdcard", vec![dir("DCIM", vec![dir("Camera", vec![leaf("a.jpg", 10), leaf("b.jpg", 5)])]), leaf("x.bin", 7)]);
+        assert_eq!(root.find("DCIM/Camera/b.jpg").map(|n| n.size), Some(5));
+        assert_eq!(root.remove("DCIM/Camera/a.jpg").map(|n| n.size), Some(10));
+        assert_eq!((root.size, root.files), (12, 2));
+        assert_eq!(root.find("DCIM").map(|n| (n.size, n.files)), Some((5, 1)));
+        assert_eq!(root.remove("DCIM/nope"), None);
+        assert_eq!(root.size, 12, "a missing path changes nothing");
+        assert_eq!(quote("/sdcard/it's here"), r"'/sdcard/it'\''s here'");
+    }
+
+    #[test]
+    fn backup_compares_with_the_sync_folder() {
+        let pc = std::env::temp_dir().join(format!("rdp-backup-{}", std::process::id()));
+        std::fs::create_dir_all(pc.join("Camera")).unwrap();
+        let f = std::fs::File::create(pc.join("Camera").join("a.jpg")).unwrap();
+        f.set_len(10).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        drop(f);
+        let root = dir("sdcard", vec![dir("DCIM", vec![dir("Camera", vec![leaf("a.jpg", 10), leaf("b.jpg", 5)])]), leaf("x.bin", 7)]);
+        let items = ["DCIM".to_string(), "x.bin".to_string()];
+        let b = backup(&root, &items, "/sdcard/DCIM/", Some(&pc));
+        assert_eq!((b.files, b.missing, b.missing_bytes), (3, 2, 12));
+        assert_eq!(b.examples, ["DCIM/Camera/b.jpg", "x.bin"]);
+        assert_eq!(backup(&root, &items, "/sdcard/DCIM", None).missing, 3, "no PC folder: nothing counts as copied");
+        assert_eq!(backup(&root, &items, "/sdcard/DCIMX", Some(&pc)).missing, 3);
+        std::fs::remove_dir_all(pc).unwrap();
     }
 
     #[test]

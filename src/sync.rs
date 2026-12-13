@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -27,6 +28,7 @@ pub enum Phase {
     Copying,
     Done,
     Error,
+    Stopped,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -44,6 +46,8 @@ pub struct Status {
     pub started: Option<Instant>,
     /// When the job began, for the log's elapsed-time stamps.
     pub t0: Option<Instant>,
+    /// Set by `stop`; the job checks it per folder and per chunk.
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl Status {
@@ -79,6 +83,14 @@ impl Status {
 
 pub type Shared = Arc<Mutex<Status>>;
 
+pub fn stop(status: &Shared) {
+    status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
+}
+
+fn stopping(status: &Shared) -> bool {
+    status.lock().unwrap().cancel.load(Ordering::Relaxed)
+}
+
 fn with<R>(status: &Shared, f: impl FnOnce(&mut Status) -> R) -> R {
     f(&mut status.lock().unwrap())
 }
@@ -102,10 +114,13 @@ pub fn excludes_from(text: &str) -> Gitignore {
 /// Phone file → (size, mtime), keyed by path relative to the chosen folder ("a/b.jpg").
 pub type Remote = BTreeMap<String, (u64, i64)>;
 
-async fn scan(conn: &mut Conn, root: &str, excludes: &Gitignore) -> Result<Remote> {
+async fn scan(conn: &mut Conn, root: &str, excludes: &Gitignore, status: &Shared) -> Result<Remote> {
     let mut files = Remote::new();
     let mut stack = vec![String::new()];
     while let Some(rel_dir) = stack.pop() {
+        if stopping(status) {
+            return Err("stopped".into());
+        }
         let dir = if rel_dir.is_empty() { root.to_string() } else { format!("{root}/{rel_dir}") };
         for e in adb::list_dir(conn, &dir).await? {
             let rel = if rel_dir.is_empty() { e.name.clone() } else { format!("{rel_dir}/{}", e.name) };
@@ -148,6 +163,9 @@ async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, stat
         session.recv_start(remote).await.map_err(|e| format!("read {remote}: {e}"))?;
         let mut got = 0u64;
         while let Some(chunk) = session.recv_next().await.map_err(|e| format!("read {remote}: {e}"))? {
+            if stopping(status) {
+                return Err("stopped".into());
+            }
             file.write_all(chunk).map_err(|e| format!("write {}: {e}", part.display()))?;
             got += chunk.len() as u64;
             with(status, |s| s.done_bytes = base + got);
@@ -183,7 +201,12 @@ pub fn start(job: Job, status: Shared) -> bool {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
         let result = rt.block_on(run(&job, &status));
         with(&status, |s| {
-            if let Err(e) = result {
+            if result.is_err() && s.cancel.load(Ordering::Relaxed) {
+                s.phase = Phase::Stopped;
+                s.message = format!("Stopped. {} of {} files copied; Retry carries on.", s.done_files, s.total_files);
+                let m = s.message.clone();
+                s.log(m);
+            } else if let Err(e) = result {
                 s.phase = Phase::Error;
                 s.message = e.clone();
                 s.log(format!("error: {e}"));
@@ -207,7 +230,7 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
         s.message = format!("Scanning {root} ...");
         s.log(format!("Scanning {root}"));
     });
-    let files = scan(&mut conn, &root, &load_excludes()).await?;
+    let files = scan(&mut conn, &root, &load_excludes(), status).await?;
     let todo: Vec<(&String, &(u64, i64))> = files.iter().filter(|(rel, (size, mtime))| needs_pull(&local_path(&job.pc_dir, rel), *size, *mtime)).collect();
     let total: u64 = todo.iter().map(|(_, (size, _))| size).sum();
     with(status, |s| {
@@ -222,6 +245,9 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
     let mut conn = Some(conn);
     let mut done = 0u64;
     for (rel, &(size, mtime)) in todo {
+        if stopping(status) {
+            return Err("stopped".into());
+        }
         let remote = format!("{}/{rel}", root.trim_end_matches('/'));
         let local = local_path(&job.pc_dir, rel);
         with(status, |s| s.current = remote.clone());
@@ -231,6 +257,9 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
                 None => Err("phone not connected".into()),
             };
             let Err(e) = result else { break };
+            if stopping(status) {
+                return Err(e);
+            }
             with(status, |s| s.log(format!("attempt {attempt}/{RETRIES} failed: {rel}: {e}")));
             if attempt == RETRIES {
                 with(status, |s| s.failed.push(rel.clone()));
