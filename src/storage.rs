@@ -24,7 +24,7 @@ pub struct Node {
 
 impl Node {
     fn sort(&mut self) {
-        self.children.sort_by(|a, b| b.size.cmp(&a.size));
+        self.children.sort_by_key(|c| std::cmp::Reverse(c.size));
         self.children.iter_mut().for_each(Node::sort);
     }
 }

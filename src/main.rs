@@ -1,13 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! RustDroidPull window: pick a phone, a phone folder and a PC folder, then copy new/changed files to the PC with progress, speed, ETA and retry.
 
+use std::cell::Cell;
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, PathPromptOptions, Role, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size};
+use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
+use rust_droid_pull::storage::{self, Node, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
 
 const BG: u32 = 0x15171a;
@@ -18,6 +22,13 @@ const MUTED: u32 = 0x9aa0a6;
 const ACCENT: u32 = 0x4caf7a;
 const BAD: u32 = 0xf97066;
 const WARN: u32 = 0xf5b942;
+const CHART: f32 = 440.;
+/// Radius of the centre disc, then the width of each ring.
+const R0: f32 = 64.;
+const RING: f32 = 36.;
+const RINGS: usize = 4;
+/// One hue per top-level slice in size order, purple through yellow to blue, like SquirrelDisk; beyond these the slices are grey.
+const HUES: [f32; 14] = [285., 305., 325., 345., 8., 22., 35., 45., 52., 215., 228., 240., 252., 195.];
 
 struct Browser {
     path: String,
@@ -36,6 +47,12 @@ enum Link {
     Error(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Sync,
+    Storage,
+}
+
 type BadgeAction = fn(&mut RustDroidPull, &mut Context<RustDroidPull>);
 
 struct RustDroidPull {
@@ -51,6 +68,12 @@ struct RustDroidPull {
     pc_dir: Option<PathBuf>,
     browser: Option<Browser>,
     status: Shared,
+    page: Page,
+    scan: SharedScan,
+    /// Folder names from /sdcard down to the folder the chart shows.
+    zoom: Vec<String>,
+    /// Where the chart was last painted, for turning a click into a slice.
+    chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the last frame showed a running sync; the poll keeps redrawing until a frame shows it finished.
     shown_running: bool,
     _poll: Task<()>,
@@ -70,12 +93,16 @@ impl RustDroidPull {
         let pc_dir = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
         // Redraw while a sync runs; the engine works on its own thread and only writes the shared status.
         let poll = cx.spawn(async move |this, cx| {
+            // One more redraw after a sync or scan stops, so the end state shows.
+            let mut was_busy = false;
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.running() || this.shown_running || this.check.is_some() {
+                    let busy = this.running() || this.check.is_some();
+                    if busy || was_busy || this.shown_running {
                         cx.notify();
                     }
+                    was_busy = busy;
                 });
                 if alive.is_err() {
                     break;
@@ -97,7 +124,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, phone_dir, pc_dir, browser: None, status: Arc::new(Mutex::new(sync::Status::default())), shown_running: false, _poll: poll, _watch: watch }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, phone_dir, pc_dir, browser: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), shown_running: false, _poll: poll, _watch: watch }
     }
 
     fn save(&self) {
@@ -108,8 +135,16 @@ impl RustDroidPull {
         }
     }
 
+    /// Whether a sync or a storage scan holds the phone.
     fn running(&self) -> bool {
-        self.status.lock().unwrap().running
+        self.status.lock().unwrap().running || self.scan.lock().unwrap().running
+    }
+
+    fn reset_scan(&mut self) {
+        if !self.scan.lock().unwrap().running {
+            *self.scan.lock().unwrap() = storage::Scan::default();
+            self.zoom.clear();
+        }
     }
 
     fn serial(&self) -> Option<String> {
@@ -144,6 +179,7 @@ impl RustDroidPull {
             }
             self.phone = found.iter().position(|p| Some(&p.serial) == selected.as_ref()).unwrap_or(0);
             self.phones = found;
+            self.reset_scan();
         }
         // A Connected phone is not touched again unless the adb server shows up, since it would have taken the phone.
         if changed || self.link != Link::Connected || adb_up {
@@ -269,6 +305,182 @@ impl RustDroidPull {
         .detach();
     }
 
+    fn scan_phone(&mut self, cx: &mut Context<Self>) {
+        let Some(serial) = self.serial() else { return };
+        if self.running() || self.link != Link::Connected || self.check.is_some() {
+            return;
+        }
+        self.browser = None;
+        self.zoom.clear();
+        storage::start(serial, self.scan.clone());
+        cx.notify();
+    }
+
+    /// Zoom into the folder under the click, or one level up when the centre is clicked.
+    fn chart_click(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let scan = self.scan.lock().unwrap().clone();
+        let Some(tree) = scan.tree.as_deref() else { return };
+        let c = self.chart_bounds.get().center();
+        let (dx, dy) = (f32::from(pos.x - c.x), f32::from(pos.y - c.y));
+        let r = dx.hypot(dy);
+        if r < R0 {
+            self.zoom.pop();
+            cx.notify();
+            return;
+        }
+        let mut zoom = self.zoom.clone();
+        let node = shown(tree, &mut zoom);
+        let slices = storage::slices(node, chart_full(&scan, node, zoom.is_empty()), RINGS);
+        let angle = (dy.atan2(dx) + FRAC_PI_2).rem_euclid(TAU);
+        if let Some(hit) = storage::hit(&slices, ((r - R0) / RING) as usize, angle) {
+            let mut n = node;
+            for &i in &hit.path {
+                n = &n.children[i];
+                if !n.is_dir {
+                    break; // a file: show its folder
+                }
+                zoom.push(n.name.clone());
+            }
+            self.zoom = zoom;
+            cx.notify();
+        }
+    }
+
+    fn use_as_source(&mut self, cx: &mut Context<Self>) {
+        self.phone_dir = std::iter::once(storage::ROOT.to_string()).chain(self.zoom.iter().cloned()).collect::<Vec<_>>().join("/");
+        self.browser = None;
+        self.save();
+        self.page = Page::Sync;
+        cx.notify();
+    }
+
+    fn storage_page(&mut self, can_use_phone: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let scan = self.scan.lock().unwrap().clone();
+        let scan_button = button("scan", if scan.tree.is_some() { "Rescan" } else { "Scan phone" }, scan.tree.is_none(), can_use_phone).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_phone(cx)));
+        let status = match (&scan.error, scan.running) {
+            (Some(e), _) => Some(div().text_sm().text_color(rgb(BAD)).child(e.clone())),
+            (None, true) if scan.tree.is_none() => Some(div().text_sm().text_color(rgb(MUTED)).child("Measuring the phone…")),
+            (None, true) => Some(div().text_sm().text_color(rgb(MUTED)).child(format!("Quick estimate shown · measuring every folder for exact sizes: {} folders so far", scan.folders))),
+            (None, false) => None,
+        };
+        let Some(tree) = scan.tree.clone() else {
+            return card().items_start().gap_3().child(div().child("See which folders and files take space on the phone, then pick one to sync.")).children(status).child(scan_button);
+        };
+        let mut zoom = std::mem::take(&mut self.zoom);
+        let node = shown(&tree, &mut zoom);
+        self.zoom = zoom.clone();
+        let at_root = zoom.is_empty();
+        let full = chart_full(&scan, node, at_root);
+        let per_angle = TAU / full.max(1) as f32;
+        // At the top only: what adb cannot see (apps, their data, the system) and the free space, from df.
+        let (system, free) = match scan.disk {
+            Some((total, free)) if at_root => (total.saturating_sub(free).saturating_sub(node.size), free),
+            _ => (0, 0),
+        };
+        let slices = storage::slices(node, full, RINGS);
+        let system_arc = (node.size as f32 * per_angle, (node.size + system) as f32 * per_angle);
+        let free_from = (free > 0).then_some(TAU - free as f32 * per_angle);
+        let bounds_cell = self.chart_bounds.clone();
+        let chart = canvas(
+            move |b, _, _| bounds_cell.set(b),
+            move |b, _, window, _| {
+                let c = b.center();
+                if let Some(a) = free_from
+                    && let Some(p) = ring_path(c, R0, R0 + RING * RINGS as f32, a, TAU)
+                {
+                    window.paint_path(p, hsla(0., 0., 1., 0.04));
+                }
+                if system > 0
+                    && let Some(p) = ring_path(c, R0 + 1., R0 + RING - 1., system_arc.0 + 0.004, system_arc.1 - 0.004)
+                {
+                    window.paint_path(p, hsla(260. / 360., 0.12, 0.32, 1.));
+                }
+                for s in &slices {
+                    let pad = ((s.a1 - s.a0) * 0.1).min(0.004);
+                    let r0 = R0 + s.depth as f32 * RING + 1.;
+                    if let Some(p) = ring_path(c, r0, r0 + RING - 2., s.a0 + pad, s.a1 - pad) {
+                        window.paint_path(p, slice_color(s.path[0], s.depth));
+                    }
+                }
+                if let Some(p) = ring_path(c, 0., R0 - 4., 0., TAU) {
+                    window.paint_path(p, rgb(CARD));
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let chart = div()
+            .id("chart")
+            .role(Role::Image)
+            .aria_label(SharedString::from(format!("{} uses {}", node.name, human(node.size))))
+            .relative()
+            .flex_none()
+            .size(px(CHART))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.chart_click(e.position, cx)))
+            .child(chart)
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child(human(node.size)))
+                    .child(div().max_w(px(2. * R0 - 16.)).text_xs().text_color(rgb(MUTED)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(node.name.clone())),
+            );
+
+        let crumbs = div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_1().children(std::iter::once(tree.name.clone()).chain(zoom.iter().cloned()).enumerate().map(|(i, name)| {
+            let last = i == zoom.len();
+            div()
+                .id(("crumb", i))
+                .role(Role::Link)
+                .text_color(rgb(if last { FG } else { MUTED }))
+                .when(!last, |d| d.cursor_pointer().hover(|st| st.text_color(rgb(FG))))
+                .child(if i == 0 { name } else { format!("/  {name}") })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.zoom.truncate(i);
+                    cx.notify();
+                }))
+        }));
+
+        const SHOWN: usize = 14;
+        let rows = node.children.iter().take(SHOWN).enumerate().map(|(i, c)| {
+            let name = c.name.clone();
+            div()
+                .id(("item", i))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(c.is_dir, |d| {
+                    d.role(Role::Button).cursor_pointer().hover(|st| st.bg(rgb(BG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.zoom.push(name.clone());
+                        cx.notify();
+                    }))
+                })
+                .child(div().flex_none().size(px(10.)).rounded_full().bg(slice_color(i, 0)))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(c.name.clone()))
+                .child(div().flex_none().text_sm().text_color(rgb(MUTED)).child(human(c.size)))
+        });
+        let rest = &node.children[node.children.len().min(SHOWN)..];
+        let line = |name: String, size: u64| div().flex().gap_2().px_2().text_sm().text_color(rgb(MUTED)).child(div().flex_1().child(name)).child(human(size));
+        let panel = card()
+            .flex_1()
+            .min_w_0()
+            .child(div().flex().items_start().gap_3().child(div().flex_1().min_w_0().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).whitespace_nowrap().overflow_hidden().text_ellipsis().child(node.name.clone())).child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(human(node.size))))
+            .child(label_text(if scan.exact { format!("{} files · {} item{}", node.files, node.children.len(), if node.children.len() == 1 { "" } else { "s" }) } else { format!("{} folders · quick estimate", node.children.len()) }))
+            .child(div().flex().gap_2().pb_2().child(button("use-source", "Use as sync source", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_as_source(cx)))))
+            .children(rows)
+            .when(!rest.is_empty(), |d| d.child(line(format!("{} more items", rest.len()), rest.iter().map(|c| c.size).sum())))
+            .when(at_root && scan.disk.is_some(), |d| d.child(div().mt_2().border_t_1().border_color(rgb(LINE))).child(line("System and apps".into(), system)).child(line("Free space".into(), free)));
+
+        div().flex().flex_col().gap_4().child(div().flex().items_center().gap_4().child(crumbs).child(scan_button)).children(status).child(div().flex().items_start().gap_6().child(chart).child(panel))
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
         let (Some(serial), Some(pc_dir)) = (self.serial(), self.pc_dir.clone()) else { return };
         self.browser = None;
@@ -295,6 +507,10 @@ fn button(id: &'static str, label: impl Into<SharedString>, primary: bool, enabl
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
         .when(!enabled, |d| d.opacity(0.45))
         .child(label)
+}
+
+fn label_text(text: String) -> gpui::Div {
+    div().text_sm().text_color(rgb(MUTED)).child(text)
 }
 
 fn label(text: &'static str) -> gpui::Div {
@@ -326,6 +542,63 @@ fn mb(bytes: f64) -> String {
     if bytes >= 1e9 { format!("{:.2} GB", bytes / 1e9) } else { format!("{:.1} MB", bytes / 1e6) }
 }
 
+fn human(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b >= 1e9 => format!("{:.1} GB", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
+        b if b >= 1e3 => format!("{:.0} KB", b / 1e3),
+        b => format!("{b} B"),
+    }
+}
+
+/// The folder the chart shows; zoom names that no longer exist (the exact walk replaced the estimate) are dropped.
+fn shown<'a>(tree: &'a Node, zoom: &mut Vec<String>) -> &'a Node {
+    let mut node = tree;
+    let mut keep = zoom.len();
+    for (i, name) in zoom.iter().enumerate() {
+        match node.children.iter().find(|c| c.is_dir && &c.name == name) {
+            Some(c) => node = c,
+            None => {
+                keep = i;
+                break;
+            }
+        }
+    }
+    zoom.truncate(keep);
+    node
+}
+
+/// Bytes the whole circle stands for: at the top the phone's whole storage (so free space and system show), below it the folder.
+fn chart_full(scan: &storage::Scan, node: &Node, at_root: bool) -> u64 {
+    match scan.disk {
+        Some((total, _)) if at_root => total.max(node.size),
+        _ => node.size,
+    }
+}
+
+fn slice_color(top: usize, depth: usize) -> Hsla {
+    let light = depth as f32 * 0.07;
+    match HUES.get(top) {
+        Some(h) => hsla(h / 360., 0.72, 0.58 + light, 1.),
+        None => hsla(0., 0., 0.42 + light, 1.),
+    }
+}
+
+/// A ring segment between radii `r0..r1` and angles `a0..a1` (clockwise from 12 o'clock), as a polygon.
+fn ring_path(c: Point<Pixels>, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<gpui::Path> {
+    if a1 <= a0 {
+        return None;
+    }
+    let at = |r: f32, a: f32| point(c.x + px(r * (a - FRAC_PI_2).cos()), c.y + px(r * (a - FRAC_PI_2).sin()));
+    let steps = ((a1 - a0) * r1 / 4.).ceil().max(1.) as usize;
+    let angle = |i: usize| a0 + (a1 - a0) * i as f32 / steps as f32;
+    let mut points: Vec<_> = (0..=steps).map(|i| at(r1, angle(i))).collect();
+    points.extend((0..=steps).rev().map(|i| at(r0, angle(i))));
+    let mut b = PathBuilder::fill();
+    b.add_polygon(&points, true);
+    b.build().ok()
+}
+
 fn dur(d: Duration) -> String {
     let s = d.as_secs();
     match (s / 3600, s / 60 % 60) {
@@ -348,9 +621,29 @@ impl Render for RustDroidPull {
         }
         self.shown_running = running;
         let idle = s.phase == Phase::Idle;
-        let can_use_phone = !running && self.link == Link::Connected && self.check.is_none();
+        let can_use_phone = !self.running() && self.link == Link::Connected && self.check.is_none();
         let can_sync = can_use_phone && self.pc_dir.is_some();
         let (badge_text, badge_color, badge_action) = self.badge();
+        let storage_page = (self.page == Page::Storage).then(|| self.storage_page(can_use_phone, cx));
+        let tab = |id: &'static str, text: &'static str, page: Page| {
+            let on = self.page == page;
+            div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(text)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(on, |d| d.bg(rgb(CARD)).text_color(rgb(FG)))
+                .when(!on, |d| d.text_color(rgb(MUTED)).hover(|st| st.text_color(rgb(FG))))
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        };
+        let tabs = div().flex().gap_1().p_1().rounded_lg().border_1().border_color(rgb(LINE)).child(tab("tab-sync", "Sync", Page::Sync)).child(tab("tab-storage", "Storage", Page::Storage));
         let badge = div()
             .id("connection")
             .role(if badge_action.is_some() { Role::Button } else { Role::Status })
@@ -385,6 +678,7 @@ impl Render for RustDroidPull {
                     if !this.running() && this.phone != i {
                         this.phone = i;
                         this.browser = None;
+                        this.reset_scan();
                         this.link = Link::Searching;
                         this.check_connection(cx);
                     }
@@ -458,8 +752,9 @@ impl Render for RustDroidPull {
                     .flex_col()
                     .gap_4()
                     .p_6()
-                    .child(div().flex().items_center().justify_between().gap_4().child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child("RustDroidPull")).child(badge))
-                    .child(
+                    .child(div().flex().items_center().justify_between().gap_4().child(div().flex().items_center().gap_4().child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child("RustDroidPull")).child(tabs)).child(badge))
+                    .children(storage_page)
+                    .when(self.page == Page::Sync, |d| d.child(
                         card()
                             .child(label("Phone"))
                             .child(if self.phones.is_empty() { div().text_color(rgb(MUTED)).child("Connect a phone with USB debugging enabled.") } else { phones })
@@ -549,14 +844,14 @@ impl Render for RustDroidPull {
                                         .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
                                 )
                             }),
-                    ),
+                    )),
             )
     }
 }
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(780.), px(760.)), cx);
+        let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), ..Default::default() }), ..Default::default() },
             |_, cx| cx.new(RustDroidPull::new),
