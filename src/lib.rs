@@ -4,3 +4,4 @@ pub mod adb;
 pub mod storage;
 
 pub mod sync;
+pub mod tree;
