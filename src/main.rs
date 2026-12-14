@@ -2,12 +2,13 @@
 //! RustDroidPull window: pick a phone, a phone folder and a PC folder, then copy new/changed files to the PC with progress, speed, ETA and retry.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
@@ -30,13 +31,6 @@ const RING: f32 = 36.;
 const RINGS: usize = 4;
 /// One hue per top-level slice in size order, purple through yellow to blue, like SquirrelDisk; beyond these the slices are grey.
 const HUES: [f32; 14] = [285., 305., 325., 345., 8., 22., 35., 45., 52., 215., 228., 240., 252., 195.];
-
-struct Browser {
-    path: String,
-    dirs: Vec<String>,
-    loading: bool,
-    error: Option<String>,
-}
 
 /// Connection state shown in the title-row badge. While `check` runs it reads as "Connecting", or "Accept the prompt" once the phone shows its USB debugging dialog.
 #[derive(Clone, PartialEq)]
@@ -63,6 +57,13 @@ struct Confirm {
 
 type BadgeAction = fn(&mut RustDroidPull, &mut Context<RustDroidPull>);
 
+/// USB work waiting for the phone to be free: a sync the user asked for, or an estimate due at the given time.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Estimate(Instant),
+    Sync,
+}
+
 struct RustDroidPull {
     phones: Vec<Phone>,
     phone: usize,
@@ -72,9 +73,20 @@ struct RustDroidPull {
     /// Set by the attempt in `check` when the phone shows its "Allow USB debugging?" dialog.
     prompted: Arc<AtomicBool>,
     stopping_adb: bool,
-    phone_dir: String,
+    /// Phone folders to sync, relative to /sdcard.
+    selection: Vec<String>,
     pc_dir: Option<PathBuf>,
-    browser: Option<Browser>,
+    /// Listed phone folders (relative to /sdcard, `""` = /sdcard) → their subfolder names.
+    children: HashMap<String, Vec<String>>,
+    /// Folders expanded in the tree.
+    open: HashSet<String>,
+    /// Folders waiting to be listed.
+    expand: Vec<String>,
+    listing: bool,
+    list_error: Option<String>,
+    next: Option<Next>,
+    /// Weighted bytes per second measured by the last long enough sync.
+    rate: Option<f64>,
     status: Shared,
     page: Page,
     scan: SharedScan,
@@ -92,7 +104,7 @@ struct RustDroidPull {
     _watch: Task<()>,
 }
 
-/// Last folders, kept in %APPDATA%\RustDroidPull\settings.txt (line 1: phone folder, line 2: PC folder).
+/// Last folders, kept in %APPDATA%\RustDroidPull\settings.txt (line 1: phone folders relative to /sdcard, tab-separated; line 2: PC folder; line 3: measured sync rate).
 fn settings_file() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?).join("RustDroidPull").join("settings.txt"))
 }
@@ -101,8 +113,9 @@ impl RustDroidPull {
     fn new(cx: &mut Context<Self>) -> Self {
         let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let mut lines = saved.lines();
-        let phone_dir = lines.next().filter(|l| !l.is_empty()).unwrap_or("/sdcard/DCIM").to_string();
+        let selection = tree::parse_selection(lines.next().unwrap_or_default());
         let pc_dir = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
+        let rate = lines.next().and_then(|l| l.parse::<f64>().ok());
         // Redraw while a sync runs; the engine works on its own thread and only writes the shared status.
         let poll = cx.spawn(async move |this, cx| {
             // One more redraw after a sync or scan stops, so the end state shows.
@@ -110,6 +123,7 @@ impl RustDroidPull {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let alive = this.update(cx, |this, cx| {
+                    this.tick(cx);
                     let busy = this.running() || this.check.is_some();
                     if busy || was_busy || this.shown_running {
                         cx.notify();
@@ -124,7 +138,7 @@ impl RustDroidPull {
         // Every 2 s while idle, look at USB (cheap, never claims the phone) and connect when phones change or the last attempt did not succeed.
         let watch = cx.spawn(async move |this, cx| {
             loop {
-                let Ok(idle) = this.update(cx, |this, _| !this.running() && this.check.is_none() && !this.stopping_adb && !this.browser.as_ref().is_some_and(|b| b.loading)) else {
+                let Ok(idle) = this.update(cx, |this, _| !this.running() && this.check.is_none() && !this.stopping_adb && !this.listing) else {
                     break;
                 };
                 if idle {
@@ -136,20 +150,82 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, phone_dir, pc_dir, browser: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, _poll: poll, _watch: watch }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, _poll: poll, _watch: watch }
     }
 
     fn save(&self) {
         if let Some(f) = settings_file() {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
             let pc = self.pc_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            let _ = std::fs::write(f, format!("{}\n{pc}\n", self.phone_dir));
+            let rate = self.rate.map(|r| r.to_string()).unwrap_or_default();
+            let _ = std::fs::write(f, format!("{}\n{pc}\n{rate}\n", tree::join_selection(&self.selection)));
         }
     }
 
     /// Whether a sync, a storage scan or a deletion holds the phone.
     fn running(&self) -> bool {
         self.status.lock().unwrap().running || self.scan.lock().unwrap().running || self.deletion.lock().unwrap().running
+    }
+
+    /// Whether anything holds the phone: an engine, a folder listing or a connection check.
+    fn busy(&self) -> bool {
+        self.running() || self.listing || self.check.is_some()
+    }
+
+    /// Whether a real sync, a storage scan or a deletion runs: the tree is frozen then (an estimate does not count).
+    fn locked(&self) -> bool {
+        let s = self.status.lock().unwrap();
+        (s.running && !s.dry_run) || self.scan.lock().unwrap().running || self.deletion.lock().unwrap().running
+    }
+
+    /// Start the next queued USB job once the phone is free: folder listings first, then a requested sync, then a due estimate.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.link != Link::Connected {
+            return;
+        }
+        if let Some(rel) = self.expand.pop() {
+            self.list(rel, cx);
+        } else if self.next == Some(Next::Sync) {
+            self.next = None;
+            self.sync(cx);
+        } else if let Some(Next::Estimate(at)) = self.next
+            && Instant::now() >= at
+        {
+            self.next = None;
+            self.estimate(cx);
+        }
+    }
+
+    /// Forget the folder tree (no phone, or another phone).
+    fn clear_tree(&mut self) {
+        self.children.clear();
+        self.open.clear();
+        self.expand.clear();
+        self.list_error = None;
+    }
+
+    /// Estimate again in 1 s, stopping an estimate that is running now; a queued sync wins.
+    fn schedule_estimate(&mut self) {
+        let dry_running = {
+            let s = self.status.lock().unwrap();
+            s.running && s.dry_run
+        };
+        if dry_running {
+            sync::stop(&self.status);
+        }
+        if self.next != Some(Next::Sync) {
+            self.next = Some(Next::Estimate(Instant::now() + Duration::from_secs(1)));
+        }
+    }
+
+    fn estimate(&mut self, cx: &mut Context<Self>) {
+        let Some(serial) = self.serial() else { return };
+        if self.selection.is_empty() {
+            *self.status.lock().unwrap() = sync::Status::default();
+        } else {
+            sync::start(sync::Job { serial, dirs: self.selection.clone(), pc_dir: self.pc_dir.clone(), dry_run: true }, self.status.clone());
+        }
+        cx.notify();
     }
 
     fn reset_scan(&mut self) {
@@ -178,7 +254,7 @@ impl RustDroidPull {
         if found.is_empty() {
             if self.link != Link::NoPhone {
                 self.phones.clear();
-                self.browser = None;
+                self.clear_tree();
                 self.link = Link::NoPhone;
                 cx.notify();
             }
@@ -194,6 +270,9 @@ impl RustDroidPull {
             }
             self.phone = found.iter().position(|p| Some(&p.serial) == selected.as_ref()).unwrap_or(0);
             self.phones = found;
+            if self.serial() != selected {
+                self.clear_tree();
+            }
             self.reset_scan();
         }
         // A Connected phone is not touched again unless the adb server shows up, since it would have taken the phone.
@@ -221,6 +300,10 @@ impl RustDroidPull {
                         if let Some(p) = this.phones.get_mut(this.phone) {
                             p.label = format!("{name} ({})", p.serial);
                         }
+                        if !this.children.contains_key("") && !this.expand.iter().any(|r| r.is_empty()) {
+                            this.expand.push(String::new());
+                        }
+                        this.schedule_estimate();
                         Link::Connected
                     }
                     Err(adb::ConnectError::InUse) => Link::InUse,
@@ -275,24 +358,29 @@ impl RustDroidPull {
         }
     }
 
-    fn browse(&mut self, path: String, cx: &mut Context<Self>) {
+    /// List the subfolders of `rel` (relative to /sdcard) into the tree; hidden folders are left out, since the sync skips them anyway.
+    fn list(&mut self, rel: String, cx: &mut Context<Self>) {
         let Some(serial) = self.serial() else { return };
-        self.browser = Some(Browser { path: path.clone(), dirs: vec![], loading: true, error: None });
+        self.listing = true;
+        let path = if rel.is_empty() { storage::ROOT.to_string() } else { format!("{}/{rel}", storage::ROOT) };
         cx.spawn(async move |this, cx| {
-            let p = path.clone();
+            let s = serial.clone();
             let result = cx
                 .background_spawn(async move {
-                    let mut conn = adb::connect(&serial).await?;
-                    adb::list_dir(&mut conn, &p).await
+                    let mut conn = adb::connect(&s).await?;
+                    adb::list_dir(&mut conn, &path).await
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(b) = this.browser.as_mut().filter(|b| b.path == path) {
-                    b.loading = false;
+                this.listing = false;
+                if this.serial().as_ref() == Some(&serial) {
                     match result {
-                        Ok(entries) => b.dirs = entries.into_iter().filter(|e| e.is_dir).map(|e| e.name).collect(),
+                        Ok(entries) => {
+                            this.list_error = None;
+                            this.children.insert(rel, entries.into_iter().filter(|e| e.is_dir && !e.name.starts_with('.')).map(|e| e.name).collect());
+                        }
                         Err(e) => {
-                            b.error = Some(e);
+                            this.list_error = Some(e);
                             this.link = Link::Searching;
                         }
                     }
@@ -313,6 +401,7 @@ impl RustDroidPull {
                 let _ = this.update(cx, |this, cx| {
                     this.pc_dir = Some(path);
                     this.save();
+                    this.schedule_estimate();
                     cx.notify();
                 });
             }
@@ -325,7 +414,6 @@ impl RustDroidPull {
         if self.running() || self.link != Link::Connected || self.check.is_some() {
             return;
         }
-        self.browser = None;
         self.zoom.clear();
         self.trash.clear();
         *self.deletion.lock().unwrap() = storage::Deletion::default();
@@ -363,10 +451,11 @@ impl RustDroidPull {
         }
     }
 
-    fn use_as_source(&mut self, cx: &mut Context<Self>) {
-        self.phone_dir = std::iter::once(storage::ROOT.to_string()).chain(self.zoom.iter().cloned()).collect::<Vec<_>>().join("/");
-        self.browser = None;
+    /// Add the folder the chart shows to the sync selection.
+    fn add_to_sync(&mut self, cx: &mut Context<Self>) {
+        storage::add_to_list(&mut self.selection, &self.zoom.join("/"));
         self.save();
+        self.schedule_estimate();
         self.page = Page::Sync;
         cx.notify();
     }
@@ -377,9 +466,9 @@ impl RustDroidPull {
         let items = self.trash.clone();
         let size = items.iter().filter_map(|p| tree.find(p)).map(|n| n.size).sum();
         self.confirm = Some(Confirm { items: items.clone(), size, backup: None });
-        let (phone_dir, pc_dir) = (self.phone_dir.clone(), self.pc_dir.clone());
+        let (selection, pc_dir) = (self.selection.clone(), self.pc_dir.clone());
         cx.spawn(async move |this, cx| {
-            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &tree::parse_selection(&phone_dir), pc_dir.as_deref()) }).await;
+            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &selection, pc_dir.as_deref()) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(c) = this.confirm.as_mut() {
                     c.backup = Some(backup);
@@ -707,7 +796,15 @@ impl RustDroidPull {
                     .flex_wrap()
                     .gap_2()
                     .pb_2()
-                    .child(button("use-source", "Use as sync source", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.use_as_source(cx))))
+                    .child({
+                        let in_sync = storage::covered(&self.selection, &here);
+                        button("add-to-sync", if in_sync { "In sync selection" } else { "Add to sync" }, false, !at_root && !in_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let here = this.zoom.join("/");
+                            if !here.is_empty() && !storage::covered(&this.selection, &here) {
+                                this.add_to_sync(cx)
+                            }
+                        }))
+                    })
                     .when(scan.exact && !at_root, |d| {
                         let queued = storage::covered(&self.trash, &here);
                         let here = here.clone();
@@ -727,9 +824,111 @@ impl RustDroidPull {
 
     fn sync(&mut self, cx: &mut Context<Self>) {
         let (Some(serial), Some(pc_dir)) = (self.serial(), self.pc_dir.clone()) else { return };
-        self.browser = None;
-        sync::start(sync::Job { serial, dirs: tree::parse_selection(&self.phone_dir), pc_dir: Some(pc_dir), dry_run: false }, self.status.clone());
+        if self.selection.is_empty() {
+            return;
+        }
+        sync::start(sync::Job { serial, dirs: self.selection.clone(), pc_dir: Some(pc_dir), dry_run: false }, self.status.clone());
         cx.notify();
+    }
+
+    /// Sync now, or as soon as the phone is free: a running estimate is stopped first.
+    fn request_sync(&mut self) {
+        if self.pc_dir.is_none() || self.selection.is_empty() || self.locked() {
+            return;
+        }
+        let dry_running = {
+            let s = self.status.lock().unwrap();
+            s.running && s.dry_run
+        };
+        if dry_running {
+            sync::stop(&self.status);
+        }
+        self.next = Some(Next::Sync);
+    }
+
+    /// The phone folder tree of the Sync page.
+    fn folder_tree(&self, locked: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let rows = tree::rows(&self.children, &self.open).into_iter().enumerate().map(|(i, r)| {
+            let t = tree::tick(&self.selection, &r.rel);
+            let expandable = self.children.get(&r.rel).is_none_or(|c| !c.is_empty());
+            let is_open = self.open.contains(&r.rel);
+            let (glyph, color) = match t {
+                tree::Tick::On => ("☑", ACCENT),
+                tree::Tick::Covered => ("☑", MUTED),
+                tree::Tick::Partial => ("⊟", ACCENT),
+                tree::Tick::Off => ("☐", MUTED),
+            };
+            let (arrow_rel, tick_rel) = (r.rel.clone(), r.rel.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pr_2()
+                .py(px(2.))
+                .pl(px(8. + r.depth as f32 * 16.))
+                .child(div().id(("arrow", i)).flex_none().w(px(18.)).text_color(rgb(MUTED)).when(expandable, |d| {
+                    d.role(Role::Button)
+                        .aria_label(SharedString::from(format!("{} {}", if is_open { "Collapse" } else { "Expand" }, r.name)))
+                        .aria_expanded(is_open)
+                        .child(if is_open { "▾" } else { "▸" })
+                        .when(!locked, |d| {
+                            d.cursor_pointer().hover(|st| st.text_color(rgb(FG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if this.locked() {
+                                    return;
+                                }
+                                if !this.open.remove(&arrow_rel) {
+                                    this.open.insert(arrow_rel.clone());
+                                    if !this.children.contains_key(&arrow_rel) && !this.expand.contains(&arrow_rel) {
+                                        this.expand.push(arrow_rel.clone());
+                                        let dry_running = {
+                                            let s = this.status.lock().unwrap();
+                                            s.running && s.dry_run
+                                        };
+                                        if dry_running {
+                                            this.schedule_estimate(); // stop it so the listing can run, then estimate again
+                                        }
+                                    }
+                                }
+                                cx.notify();
+                            }))
+                        })
+                }))
+                .child(
+                    div()
+                        .id(("tick", i))
+                        .role(Role::CheckBox)
+                        .aria_label(SharedString::from(format!("Sync {}", r.name)))
+                        .flex_none()
+                        .w(px(20.))
+                        .text_color(rgb(color))
+                        .child(glyph)
+                        .when(!locked && t != tree::Tick::Covered, |d| {
+                            d.cursor_pointer().hover(|st| st.text_color(rgb(FG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if !this.locked() {
+                                    tree::toggle(&mut this.selection, &tick_rel);
+                                    this.save();
+                                    this.schedule_estimate();
+                                    cx.notify();
+                                }
+                            }))
+                        }),
+                )
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(format!("📁  {}", r.name)))
+        });
+        div()
+            .id("folder-tree")
+            .flex()
+            .flex_col()
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(BG))
+            .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgb(MUTED)).child(if self.phones.is_empty() { "Connect a phone to see its folders." } else { "Loading…" })))
+            .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgb(BAD)).child(e)))
+            .children(rows)
     }
 }
 
@@ -865,13 +1064,16 @@ impl Render for RustDroidPull {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.status.lock().unwrap().clone();
         let running = s.running;
-        if self.shown_running && !running && s.phase == Phase::Error {
+        if self.shown_running && !running && s.phase == Phase::Error && !s.dry_run {
             self.link = Link::Searching; // a failed sync may mean the phone went away or got claimed: let the watcher look again
         }
         self.shown_running = running;
         let idle = s.phase == Phase::Idle;
         let can_use_phone = !self.running() && self.link == Link::Connected && self.check.is_none();
-        let can_sync = can_use_phone && self.pc_dir.is_some();
+        let copying = running && !s.dry_run;
+        let locked = self.locked();
+        // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
+        let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && self.pc_dir.is_some() && !self.selection.is_empty();
         let (badge_text, badge_color, badge_action) = self.badge();
         let storage_page = (self.page == Page::Storage).then(|| self.storage_page(can_use_phone, cx));
         let tab = |id: &'static str, text: &'static str, page: Page| {
@@ -926,7 +1128,7 @@ impl Render for RustDroidPull {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if !this.running() && this.phone != i {
                         this.phone = i;
-                        this.browser = None;
+                        this.clear_tree();
                         this.reset_scan();
                         this.link = Link::Searching;
                         this.check_connection(cx);
@@ -934,58 +1136,12 @@ impl Render for RustDroidPull {
                 }))
         }));
 
-        let browser = self.browser.as_ref().map(|b| {
-            let parent = match b.path.trim_end_matches('/').rsplit_once('/') {
-                Some(("", _)) | None => "/".to_string(),
-                Some((p, _)) => p.to_string(),
-            };
-            let at_root = b.path.trim_end_matches('/').is_empty();
-            let row = |id: (&'static str, usize), text: String| div().id(id).role(Role::Button).px_3().py_1().border_b_1().border_color(rgb(LINE)).cursor_pointer().hover(|s| s.bg(rgb(BG))).child(text);
-            let path = b.path.clone();
-            div()
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(rgb(LINE))
-                .rounded_md()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(rgb(LINE))
-                        .child(div().flex_1().min_w_0().text_sm().text_color(rgb(MUTED)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(b.path.clone()))
-                        .child(button("use-folder", "Use this folder", false, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.phone_dir = path.clone();
-                            this.browser = None;
-                            this.save();
-                            cx.notify();
-                        }))),
-                )
-                .child(
-                    div()
-                        .id("browser-list")
-                        .flex()
-                        .flex_col()
-                        .max_h(px(240.))
-                        .overflow_y_scroll()
-                        .when(b.loading, |d| d.child(div().px_3().py_1().text_color(rgb(MUTED)).child("Loading…")))
-                        .when_some(b.error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgb(BAD)).child(e)))
-                        .when(!b.loading && !at_root, |d| {
-                            d.child(row(("up", 0), "⬑  ..".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.browse(parent.clone(), cx))))
-                        })
-                        .children(b.dirs.iter().enumerate().map(|(i, name)| {
-                            let child = format!("{}/{name}", b.path.trim_end_matches('/'));
-                            row(("dir", i), format!("📁  {name}")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.browse(child.clone(), cx)))
-                        })),
-                )
-        });
-
         let progress = s.progress().clamp(0.0, 1.0);
         let pc_text = self.pc_dir.as_ref().map(|p| p.display().to_string());
+        let folder_tree = self.folder_tree(locked, cx);
+        let n = self.selection.len();
+        let example = self.selection.first().map_or("DCIM\\Camera".to_string(), |r| r.replace('/', "\\"));
+        let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
         let dialog = self.confirm_dialog(cx);
 
         div()
@@ -1010,18 +1166,12 @@ impl Render for RustDroidPull {
                             .child(label("Phone"))
                             .child(if self.phones.is_empty() { div().text_color(rgb(MUTED)).child("Connect a phone with USB debugging enabled.") } else { phones })
                             .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgb(BAD)).child(e)))
-                            .child(label("Phone folder"))
-                            .child(div().flex().gap_2().child(field(self.phone_dir.clone(), false)).child(button("browse", if self.browser.is_some() { "Close" } else { "Browse" }, false, can_use_phone).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if this.browser.take().is_none() && !this.running() && this.link == Link::Connected && this.check.is_none() {
-                                    let start = this.phone_dir.clone();
-                                    this.browse(start, cx);
-                                }
-                                cx.notify();
-                            }))))
-                            .children(browser)
+                            .child(label("Phone folders"))
+                            .child(folder_tree)
+                            .child(label_text(tree_hint))
                             .child(label("PC folder"))
-                            .child(div().flex().gap_2().child(field(pc_text.clone().unwrap_or_else(|| "Choose where the files go".into()), pc_text.is_none())).child(button("choose-pc", "Choose…", false, !running).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if !this.running() {
+                            .child(div().flex().gap_2().child(field(pc_text.clone().unwrap_or_else(|| "Choose where the files go".into()), pc_text.is_none())).child(button("choose-pc", "Choose…", false, !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if !this.locked() {
                                     this.choose_pc_dir(cx)
                                 }
                             }))))
@@ -1031,23 +1181,25 @@ impl Render for RustDroidPull {
                                     .items_center()
                                     .gap_3()
                                     .pt_2()
-                                    .child(if running {
+                                    .child(if copying {
                                         button("stop-sync", "Stop", false, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             sync::stop(&this.status);
                                             cx.notify();
                                         }))
                                     } else {
                                         button("sync", "Sync to PC", true, can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            if !this.running() && this.link == Link::Connected && this.check.is_none() {
-                                                this.sync(cx)
+                                            if this.link == Link::Connected && this.check.is_none() {
+                                                this.request_sync();
+                                                cx.notify();
                                             }
                                         }))
                                     })
-                                    .when(!running && (!s.failed.is_empty() || matches!(s.phase, Phase::Error | Phase::Stopped)), |d| {
+                                    .when(!running && !s.dry_run && (!s.failed.is_empty() || matches!(s.phase, Phase::Error | Phase::Stopped)), |d| {
                                         // Sync is incremental, so retrying is just syncing again: only what is still missing gets copied.
                                         d.child(button("retry", "Retry", false, can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            if !this.running() && this.link == Link::Connected && this.check.is_none() {
-                                                this.sync(cx)
+                                            if this.link == Link::Connected && this.check.is_none() {
+                                                this.request_sync();
+                                                cx.notify();
                                             }
                                         })))
                                     })
