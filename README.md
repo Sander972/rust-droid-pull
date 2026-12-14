@@ -37,7 +37,9 @@ A native Windows desktop app written in Rust: [GPUI](https://gpui.rs) for the wi
    - **adb server is using the phone · click to stop it**: libadb claims the phone's USB interface itself, so the adb server must not hold it. Clicking runs `adb kill-server`; close Android Studio or scrcpy yourself.
    - **Tap Allow on the phone's USB debugging prompt**: the phone does not trust this PC's key yet. Clicking shows the prompt again if it was dismissed.
    - **No phone detected**, or **Connection error · click to retry** with the details under the phone list.
-3. **Browse** to a phone folder, **Choose…** a PC folder and press **Sync to PC**.
+3. Tick the phone folders to copy in the folder tree, **Choose…** a PC folder, check the estimate (files, size, time) and press **Sync to PC**. Each folder lands under the PC folder with its phone path, e.g. `DCIM\Camera`.
+
+Upgrading from v0.1.0: the PC folder now mirrors phone paths (`DCIM\Camera`): move existing copies there once to avoid re-downloading them.
 
 The app reuses adb's own key, `%USERPROFILE%\.android\adbkey` (`~/.android/adbkey` elsewhere, or `$ANDROID_USER_HOME/adbkey` when that is set), so a phone that already trusts this PC for adb does not ask again; without one, a key is created and the phone asks to allow it once. The last folders are remembered in `%APPDATA%\RustDroidPull\settings.txt`.
 

@@ -28,7 +28,7 @@ Built (`5d118b0`), **not yet tested on a phone**.
 - List holds paths relative to `/sdcard`. Adding a folder drops queued items inside it; an item inside a queued folder cannot be added.
 - Queued slices drawn faded. **Delete list** card under the chart: path, size, `×` remove; total; **Clear**, **Delete all…**.
 - Confirmation overlay: "Delete N items (X GB) from the phone? This cannot be undone." Backup line computed on a background task ([[ADR-006-delete-list-backup-check]]):
-  - a file counts as on the PC when under the Sync phone folder and `needs_pull(local_path(pc_dir, rel), size, mtime)` is false;
+  - a file counts as on the PC when it is inside a folder of the Sync selection (`covered`) and `needs_pull(local_path(pc_dir, rel), size, mtime)` is false (PC layout mirrors `/sdcard`);
   - all backed up → green "All N files are on the PC ✓"; else amber "N files (X) are only on the phone" + first few names; no PC folder → "No PC folder chosen on the Sync page: nothing is checked."
   - Buttons **Cancel**, **Delete** (red), labelled **Delete anyway** when something is not backed up.
 - Deleting: own thread, one connection, per item `rm -rf -- '<path>'` (quotes escaped) then a check that it is gone. "Deleting 3 of 10…". Success → item leaves tree (sizes/file counts updated to root, free grows) and list. Failures stay with the error.

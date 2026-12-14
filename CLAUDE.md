@@ -1,10 +1,10 @@
 # CLAUDE.md
 
-RustDroidPull: native Windows desktop app (Rust 2024, GPUI 0.3) that copies a phone folder to a PC folder over USB, one-way and incremental, plus a Storage page (sunburst of `/sdcard` with a delete list). Talks ADB directly over USB with `libadb` 0.9 + `nusb`, no `adb.exe`.
+RustDroidPull: native Windows desktop app (Rust 2024, GPUI 0.3) that copies ticked phone folders into a PC folder over USB, one-way and incremental, plus a Storage page (sunburst of `/sdcard` with a delete list). Talks ADB directly over USB with `libadb` 0.9 + `nusb`, no `adb.exe`.
 
 ## Entrypoints
 
-- `src/main.rs`: GPUI binary, all UI in one file. `src/lib.rs`: exposes `adb`, `sync`, `storage` for `examples/`.
+- `src/main.rs`: GPUI binary, all UI in one file. `src/lib.rs`: exposes `adb`, `sync`, `storage`, `tree` for `examples/`.
 
 ## Commands
 
@@ -22,7 +22,7 @@ cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
 
 ## Non-negotiable rules
 
-- **The only phone write is the Storage delete list** (`rm -rf` per item), gated by a confirmation that checks PC copies with `needs_pull` against the Sync folder pair. Sync never writes/deletes on the phone, never deletes on the PC.
+- **The only phone write is the Storage delete list** (`rm -rf` per item), gated by a confirmation that checks PC copies with `needs_pull` against the Sync selection and PC folder. Sync never writes/deletes on the phone, never deletes on the PC.
 - Engines (`sync::start`, `storage::start`, `storage::delete`) run on their own threads and report into `Arc<Mutex<…>>`; the UI polls, never awaits. Cancel = `Arc<AtomicBool>` in the status.
 - Only one USB operation at a time (sync, scan, delete).
 - Keep `adb::host_key` (libadb key-creation bug workaround) until fixed upstream.

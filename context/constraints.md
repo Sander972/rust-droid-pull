@@ -17,7 +17,7 @@ tags:
 
 - Rust 2024, GPUI 0.3, libadb 0.9. No new dependencies without a reason (storage work was done with none).
 - libadb must claim the phone's USB interface: adb server, Android Studio, scrcpy block it. [[ADR-001-libadb-direct-usb]]
-- Only one USB operation at a time: sync, storage scan and delete block each other (`running()`).
+- Only one USB operation at a time: sync, estimate, folder listing, storage scan, delete and connection check are serialized (`busy()`, `tick`).
 - Engines never run on the UI thread; UI polls, never awaits.
 - Keep `adb::host_key` until the libadb key bug is fixed upstream. [[known-issues]]
 
@@ -33,13 +33,13 @@ tags:
 
 ## UX invariants
 
-- No text inputs: phone folder via list browser, PC folder via native dialog. [[ADR-002-gpui-no-text-inputs]]
+- No text inputs: phone folders via the folder tree, PC folder via native dialog. [[ADR-002-gpui-no-text-inputs]]
 - Every long operation (sync, scan, delete) has a **Stop** replacing its start button.
 - The delete confirmation always states whether queued files are on the PC. [[ADR-006-delete-list-backup-check]]
 
 ## Must-not-break rules
 
-- **The only phone write is the Storage delete list** (`rm -rf` per item via shell), gated by the confirmation using `needs_pull` against the Sync folder pair. Keep it that way.
+- **The only phone write is the Storage delete list** (`rm -rf` per item via shell), gated by the confirmation using `needs_pull` against the Sync selection and PC folder. Keep it that way.
 - Partial downloads go to `<name>.rdp-part`, get the phone mtime, then rename. Never leave a half file under the real name.
 - Copied files must carry the phone mtime, or the next sync re-downloads them.
 - GUI tests: never use `SetCursorPos`/`mouse_event` synthetic input. [[testing]]

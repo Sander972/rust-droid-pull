@@ -8,12 +8,12 @@ tags:
 
 # Current state
 
-As of commit `5d118b0` (2026-12-13). Nothing pushed; the user pushes manually.
+As of 2026-12-14 (sync folder tree built). Nothing pushed; the user pushes manually.
 
 ## Current focus
 
 - Device-verify the features built while the phone was busy: [[delete-list]] (deleting, backup check in the confirmation) and Stop for sync, scan and delete.
-- Sync folder tree + pre-sync estimate: design and plan done (2026-12-14), not built. Plan: `context/plans/2026-12-14-sync-folder-tree.md`. Waiting on user: execution method (Native recommended) and whether the uncommitted version-label edit in `src/main.rs` may ride along in the implementation commits.
+- Sync folder tree + pre-sync estimate ([[sync]], plan `context/plans/2026-12-14-sync-folder-tree.md`): built 2026-12-14, unit-tested, clippy clean, release build OK. GUI checked with `tools\shot.ps1`: the old settings line `/sdcard/DCIM/Camera` loads as "1 folder selected" and the tree placeholder shows while the phone is not connected. **Not device-checked yet**: the adb server held the phone during the run. To do with the adb server stopped: tick 2–3 folders → "Checking…" then numbers; sync; untick/retick → "Up to date"; expand a folder during an estimate; press Sync during an estimate; tick a folder, delete it on the phone, check the estimate does not loop; check the ☑ ⊟ ☐ ▸ ▾ glyphs render.
 
 ## Verified on a real phone
 
@@ -36,6 +36,8 @@ OnePlus 8 Pro, Android 16, serial `<serial>`, Windows 11 (as of 2026-12-12):
 - None recorded.
 
 ## Recently decided
+
+- Sync mirrors each ticked phone folder under the PC folder by its `/sdcard`-relative path; existing PC copies from the old single-folder pair must be moved once by hand (README note).
 
 - Multi-folder sync mirrored under one PC folder + automatic estimate: [[ADR-007-multi-folder-sync-mirrored-layout]].
 - Storage scan = `du` quick pass then exact walk: [[ADR-005-storage-scan-du-then-walk]].

@@ -10,7 +10,8 @@ tags:
 
 - **Badge**: connection status chip in the title row; `badge()` maps `Link` + `check` + `prompted` to text, colour, click action. [[connection-badge]]
 - **Link**: connection state enum in `main.rs` (e.g. `Searching`).
-- **Folder pair**: Sync page phone folder + PC folder, saved in `settings.txt`. Also used by the delete backup check.
+- **Sync selection**: the phone folders ticked in the Sync page tree, relative to `/sdcard`, saved in `settings.txt` with the PC folder. Also used by the delete backup check.
+- **Estimate**: a dry-run sync that stops after comparing with the PC (`Phase::Estimated`), shown in the bottom card.
 - **`needs_pull`**: `sync.rs` check: does a phone file (size, mtime) need copying to its PC path. [[ADR-003-change-detection-size-mtime]]
 - **`.rdp-part`**: suffix of a file being downloaded; renamed when complete.
 - **`FILE_COST`**: 64 KiB per-file weight for progress/speed/ETA.

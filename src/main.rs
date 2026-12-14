@@ -926,7 +926,7 @@ impl RustDroidPull {
             .border_1()
             .border_color(rgb(LINE))
             .bg(rgb(BG))
-            .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgb(MUTED)).child(if self.phones.is_empty() { "Connect a phone to see its folders." } else { "Loading…" })))
+            .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgb(MUTED)).child(if self.link == Link::Connected { "Loading…" } else { "Connect the phone to see its folders." })))
             .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgb(BAD)).child(e)))
             .children(rows)
     }
@@ -1067,8 +1067,19 @@ impl Render for RustDroidPull {
         if self.shown_running && !running && s.phase == Phase::Error && !s.dry_run {
             self.link = Link::Searching; // a failed sync may mean the phone went away or got claimed: let the watcher look again
         }
+        if self.shown_running && !running && s.phase == Phase::Done && !s.dry_run && s.rate.is_some() {
+            self.rate = s.rate;
+            self.save();
+        }
         self.shown_running = running;
-        let idle = s.phase == Phase::Idle;
+        let estimated = s.phase == Phase::Estimated;
+        // An estimate shows numbers only once it has them.
+        let blank = s.phase == Phase::Idle || (s.dry_run && !estimated);
+        let message = match (estimated, s.total_files) {
+            (true, 0) => "Up to date".to_string(),
+            (true, n) => format!("Ready: {n} new or changed file{}", if n == 1 { "" } else { "s" }),
+            _ => s.message.clone(),
+        };
         let can_use_phone = !self.running() && self.link == Link::Connected && self.check.is_none();
         let copying = running && !s.dry_run;
         let locked = self.locked();
@@ -1226,17 +1237,18 @@ impl Render for RustDroidPull {
                                 div()
                                     .flex()
                                     .gap_4()
-                                    .child(stat("Files", if idle { "–".into() } else { format!("{} / {}", s.done_files, s.total_files) }))
-                                    .child(stat("Data", if idle { "–".into() } else { format!("{} / {}", mb(s.done_bytes as f64), mb(s.total_bytes as f64)) }))
+                                    .child(stat("Files", if blank { "–".into() } else if estimated { s.total_files.to_string() } else { format!("{} / {}", s.done_files, s.total_files) }))
+                                    .child(stat("Data", if blank { "–".into() } else if estimated { human(s.total_bytes) } else { format!("{} / {}", mb(s.done_bytes as f64), mb(s.total_bytes as f64)) }))
                                     .child(stat("Speed", s.speed().map(|v| format!("{}/s", mb(v))).unwrap_or_else(|| "–".into())))
                                     .child(stat("ETA", match (s.eta(), s.phase) {
                                         (Some(eta), _) => dur(eta),
                                         (None, Phase::Done) => "done".into(),
+                                        (None, Phase::Estimated) => format!("~{}", dur(sync::estimate(s.total_bytes, s.total_files, self.rate.unwrap_or(sync::DEFAULT_RATE)))),
                                         _ => "–".into(),
                                     })),
                             )
                             .when(!s.current.is_empty(), |d| d.child(div().text_sm().text_color(rgb(MUTED)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("⇣ {}", s.current))))
-                            .when(!s.message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgb(if s.phase == Phase::Error { BAD } else { MUTED }))).child(s.message.clone())))
+                            .when(!message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgb(if s.phase == Phase::Error { BAD } else { MUTED }))).child(message)))
                             .when(!s.failed.is_empty(), |d| d.child(div().text_sm().text_color(rgb(BAD)).child(format!("Failed after {} attempts ({}): {}", sync::RETRIES, s.failed.len(), s.failed.join(", ")))))
                             .when(!s.log.is_empty(), |d| {
                                 d.child(

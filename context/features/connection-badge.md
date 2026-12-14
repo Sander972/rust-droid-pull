@@ -35,7 +35,7 @@ Done. All states device-verified except **No phone detected**.
 ## Edge cases
 
 - libadb waits for "Allow" with no timeout: check stays pending ([[known-issues]]).
-- Sync `Phase::Error` or failed browse → link reset to `Searching`.
+- Real sync `Phase::Error` or failed folder listing → link reset to `Searching`; an estimate error leaves the link alone.
 
 ## Open questions
 

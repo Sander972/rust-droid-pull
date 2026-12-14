@@ -1,6 +1,6 @@
 ---
 type: feature
-status: planned
+status: active
 area: sync
 tags:
   - context
