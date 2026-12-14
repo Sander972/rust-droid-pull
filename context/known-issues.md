@@ -15,6 +15,7 @@ tags:
 - Android sync `LIST` returns an **empty listing, not an error**, for folders adb cannot read (e.g. `/data`): sync silently skips their files.
 - Sync retries device errors like "Permission denied" pointlessly (3 attempts, ~6 s; harmless).
 - After a delete, the phone Gallery may still show deleted photos until Android rescans (not handled).
+- A ticked sync folder deleted on the phone vanishes from the tree but stays in the selection (counts 0 files, cannot be unticked in the app). See [[sync]].
 
 ## Known causes
 
@@ -28,8 +29,10 @@ tags:
 
 - `/sdcard` (FUSE) rejects Windows-invalid characters such as `?`, so invalid PC filenames are unlikely; if one occurs, `File::create` fails and the file is listed as failed.
 - After "Allow" is shown, libadb waits for the user **with no timeout**: the check stays pending (yellow badge). Clicking the badge restarts the attempt and shows the prompt again.
-- After a sync ends in `Phase::Error`, and after a failed browse, the link resets to `Searching` so the watcher re-checks.
+- After a real sync ends in `Phase::Error`, and after a failed folder listing, the link resets to `Searching` so the watcher re-checks; an estimate error does not (no reconnect loop).
 - adb deletes skip the phone recycle bin: no undo.
+- GPUI on Windows renders `☑` (and similar ballot-box symbols) as a **colour emoji that ignores `text_color`**: two states that differ only by colour look identical. Draw such indicators as styled divs (the tree checkbox does); plain `✓` and `▸`/`▾` render as normal text.
+- GPUI 0.3 scroll containers never stop wheel propagation (`paint_scroll_listener` in `div.rs` only updates its offset), so a nested `overflow_y_scroll` list and the `page` scroll together. Fix: `.on_scroll(|_, _, cx| cx.stop_propagation())` on the inner list; its own scroll still runs first (bubble iterates listeners in reverse, the scroll listener is registered after user ones). Applied to `folder-tree` only (2026-12-14); `trash-list`, `items`, `log` still chain to the page. Side effect: the page does not scroll while the pointer is over the list, even at its end. Not yet verified in the running app.
 
 ## Environment pitfalls
 

@@ -58,6 +58,9 @@ Sync folder tree, OnePlus 8 Pro, release build (2026-12-14), test folders under 
 - Waiting on user decision: for pre-existing PC folders whose files lack the phone mtime, treat same path + same size as copied and just stamp the phone mtime. Trade-off: a same-size real change would be missed. Not built.
 - Retry only on connection errors, not device errors like "Permission denied" (currently retries pointlessly, ~6 s, harmless).
 - Report unreadable folders instead of silently empty ([[known-issues]]).
+- Prune sync selection items missing from their listed parent folder (a ticked folder deleted on the phone cannot be unticked today; [[known-issues]]). Offered to the user 2026-12-14, not decided.
+- Small: estimate shows ETA "~0s" next to "Up to date"; Data reads "0.0 MB / 0.0 MB" for tiny files (`mb()` has no KB step).
+- Optional: `tools\scroll.ps1` (WM_MOUSEWHEEL) for GUI tests ([[testing]]).
 - Badge shows phone label with serial, duplicated in the phone chip: could show just the name.
 - README has no app screenshot yet: needs one with placeholder folders, not the real serial/paths ([[testing]]).
 - Report the libadb key-creation bug upstream ([[known-issues]]).
