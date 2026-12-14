@@ -840,11 +840,11 @@ impl RustDroidPull {
             let t = tree::tick(&self.selection, &r.rel);
             let expandable = self.children.get(&r.rel).is_none_or(|c| !c.is_empty());
             let is_open = self.open.contains(&r.rel);
-            let (glyph, color) = match t {
-                tree::Tick::On => ("☑", ACCENT),
-                tree::Tick::Covered => ("☑", MUTED),
-                tree::Tick::Partial => ("⊟", ACCENT),
-                tree::Tick::Off => ("☐", MUTED),
+            // A drawn box, not ☑/☐ glyphs: Windows renders ☑ as a colour emoji that ignores the text colour, so ticked and covered looked the same.
+            let (filled, mark) = match t {
+                tree::Tick::On | tree::Tick::Covered => (true, "✓"),
+                tree::Tick::Partial => (false, "–"),
+                tree::Tick::Off => (false, ""),
             };
             let (arrow_rel, tick_rel) = (r.rel.clone(), r.rel.clone());
             div()
@@ -887,11 +887,22 @@ impl RustDroidPull {
                         .role(Role::CheckBox)
                         .aria_label(SharedString::from(format!("Sync {}", r.name)))
                         .flex_none()
-                        .w(px(20.))
-                        .text_color(rgb(color))
-                        .child(glyph)
+                        .size(px(16.))
+                        .mx_0p5()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(if t == tree::Tick::Off { MUTED } else { ACCENT }))
+                        .when(filled, |d| d.bg(rgb(ACCENT)))
+                        .when(t == tree::Tick::Covered, |d| d.opacity(0.4))
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(if filled { 0xffffff } else { ACCENT }))
+                        .child(mark)
                         .when(!locked && t != tree::Tick::Covered, |d| {
-                            d.cursor_pointer().hover(|st| st.text_color(rgb(FG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            d.cursor_pointer().hover(|st| st.border_color(rgb(FG))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
                                     tree::toggle(&mut this.selection, &tick_rel);
                                     this.save();

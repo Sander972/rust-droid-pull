@@ -13,7 +13,7 @@ As of 2026-12-14 (sync folder tree built). Nothing pushed; the user pushes manua
 ## Current focus
 
 - Device-verify the features built while the phone was busy: [[delete-list]] (deleting, backup check in the confirmation) and Stop for sync, scan and delete.
-- Sync folder tree + pre-sync estimate ([[sync]], plan `context/plans/2026-12-14-sync-folder-tree.md`): built 2026-12-14, unit-tested, clippy clean, release build OK. GUI checked with `tools\shot.ps1`: the old settings line `/sdcard/DCIM/Camera` loads as "1 folder selected" and the tree placeholder shows while the phone is not connected. **Not device-checked yet**: the adb server held the phone during the run. To do with the adb server stopped: tick 2–3 folders → "Checking…" then numbers; sync; untick/retick → "Up to date"; expand a folder during an estimate; press Sync during an estimate; tick a folder, delete it on the phone, check the estimate does not loop; check the ☑ ⊟ ☐ ▸ ▾ glyphs render.
+- Sync folder tree + pre-sync estimate ([[sync]], plan `context/plans/2026-12-14-sync-folder-tree.md`): built and device-verified 2026-12-14 (see below).
 
 ## Verified on a real phone
 
@@ -23,6 +23,16 @@ OnePlus 8 Pro, Android 16, serial `<serial>`, Windows 11 (as of 2026-12-12):
 - Retry: unreadable file (`chmod 000`) gets 3 attempts with reconnects, listed as failed, **Retry** copies it once readable.
 - Every [[connection-badge]] state except **No phone detected**.
 - Release build syncs correctly.
+
+Sync folder tree, OnePlus 8 Pro, release build (2026-12-14), test folders under `/sdcard/rdp-*`, PC folder `C:\temp`:
+
+- Old settings line `/sdcard/DCIM/Camera` loads as the selection `DCIM/Camera`; new settings save tab-separated, measured rate on line 3 (~20.9 MB/s weighted after a 3000-file sync).
+- Tree lists `/sdcard` on connect, hidden folders hidden, lazy expand, empty folders lose their arrow; ticked / covered (dimmed) / partial (–) / off boxes distinct.
+- Estimate on connect and 1 s after a tick: "Checking 5 folders…" with "–" stats, then "Ready: 707 new or changed files", 60.0 MB, ETA; hidden files excluded from the count.
+- Sync of 4 folders: 707/707 copied into `<PC>\rdp-test\…` (mirrored); untick/retick then shows "Up to date".
+- Expanding an unlisted folder during an estimate: listed, estimate restarted. Sync pressed during an estimate: estimate stopped, sync started (3000 files).
+- Ticked folder deleted on the phone: counts as 0 files, no error, no reconnect loop; it stays in the selection ("N folders selected") with no way to untick it from the tree.
+- Found and fixed: ☑ rendered as a colour emoji, so covered and ticked looked the same; checkboxes are now drawn boxes.
 
 ## In progress / untested
 

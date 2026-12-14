@@ -15,7 +15,7 @@ One-way incremental copy of the phone folders ticked in a folder tree of `/sdcar
 
 ## Status
 
-Single-folder sync done and device-verified (except cable unplug mid-sync and Stop). Folder tree, multi-folder mirrored sync and estimate built 2026-12-14; device status in [[current-state]].
+Single-folder sync done and device-verified (except cable unplug mid-sync and Stop). Folder tree, multi-folder mirrored sync and estimate built and device-verified 2026-12-14 ([[current-state]]).
 
 ## Key files
 
@@ -37,7 +37,7 @@ Single-folder sync done and device-verified (except cable unplug mid-sync and St
 
 ## UI (Sync page)
 
-- Folder tree: lazy, one `list_dir` per expanded folder, cached until the phone goes away or changes; hidden folders not shown; `/sdcard` itself is not a row. Checkbox states ([[glossary]]): ☑ ticked, ☑ grey = inside a ticked folder (not clickable), ⊟ = something inside is ticked, ☐. Ticking a folder drops ticked folders inside it.
+- Folder tree: lazy, one `list_dir` per expanded folder, cached until the phone goes away or changes; hidden folders not shown; `/sdcard` itself is not a row. Checkbox states, drawn as a box (☑/☐ glyphs render as colour emoji on Windows and ignore the text colour): filled ✓ = ticked, dimmed filled ✓ = inside a ticked folder (not clickable), outlined – = something inside is ticked, empty box = off. Ticking a folder drops ticked folders inside it.
 - All USB work runs one at a time through `tick` in the 250 ms poll: pending folder listings first, then a requested sync, then a due estimate.
 - Estimate: 1 s after a tick change, a PC folder change or the phone becoming Connected; a new trigger stops a running estimate. Expanding an unlisted folder during an estimate stops it, lists, then estimates again.
 - Bottom card: "Checking N folders…" with "–" stats, then Files, Data, ETA "~2m 5s", "Ready: N new or changed files" or "Up to date".
@@ -49,6 +49,7 @@ Single-folder sync done and device-verified (except cable unplug mid-sync and St
 - Windows-invalid filename → `File::create` fails → file listed as failed.
 - `Phase::Error` of a real sync → link resets to `Searching`; of an estimate → error shown, link unchanged (no reconnect loop).
 - A ticked folder that no longer exists on the phone: listed as empty (0 files) or the list error is shown.
+- A ticked folder deleted on the phone disappears from the tree but stays in the selection (counted as 0 files, cannot be unticked from the tree).
 - PC copies made by the old single-folder pair are not migrated: the user moves them once into `<PC>\<phone path>`.
 
 ## Open questions
