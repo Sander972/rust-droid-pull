@@ -34,7 +34,7 @@ cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
 - `context/architecture.md`: modules, threads, UI loops, data flow.
 - `context/constraints.md`: invariants and must-not-break rules.
 - `context/known-issues.md`: upstream bugs, adb quirks, pitfalls.
-- `context/features/`: `sync`, `connection-badge`, `storage-chart`, `delete-list`.
+- `context/features/`: `sync`, `connection-badge`, `activity-bar`, `storage-chart`, `delete-list`.
 - `context/decisions/`: ADR-001..007 (why libadb, no text inputs, size+mtime, one-way, du+walk, backup check, multi-folder mirrored sync).
 - `context/designs/`: feature designs (`YYYY-MM-DD-<topic>.md`); `context/plans/`: their implementation plans, same file name. New designs and plans go here, not in `docs/superpowers/`.
 - `context/guides/`: `dev-workflow`, `testing` (device test data, GUI testing), `deployment`.

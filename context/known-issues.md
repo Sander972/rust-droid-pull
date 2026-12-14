@@ -34,6 +34,9 @@ tags:
 - GPUI on Windows renders `☑` (and similar ballot-box symbols) as a **colour emoji that ignores `text_color`**: two states that differ only by colour look identical. Draw such indicators as styled divs (the tree checkbox does); plain `✓` and `▸`/`▾` render as normal text.
 - GPUI 0.3 scroll containers never stop wheel propagation (`paint_scroll_listener` in `div.rs` only updates its offset), so a nested `overflow_y_scroll` list and the `page` scroll together. Fix: `.on_scroll(|_, _, cx| cx.stop_propagation())` on the inner list; its own scroll still runs first (bubble iterates listeners in reverse, the scroll listener is registered after user ones). Applied to `folder-tree` only (2026-12-14); `trash-list`, `items`, `log` still chain to the page. Side effect: the page does not scroll while the pointer is over the list, even at its end. Not yet verified in the running app.
 
+- GPUI returns the first window-control hitbox under the mouse: a `WindowControlArea::Drag` over a clickable element swallows its clicks. Put `window_control_area(..)` only on non-clickable parts of the title bar (fillers, labels, the status while it has no action).
+- GPUI `with_animation` honours `App::reduce_motion`: repeating animations render at their start state with no frames. The [[activity-bar]] sweep starts off-screen, so with reduce-motion on only its text shows.
+
 ## Environment pitfalls
 
 - Git Bash rewrites `/sdcard`-style args into Windows paths: prefix `MSYS_NO_PATHCONV=1`.

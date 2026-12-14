@@ -36,6 +36,8 @@ tags:
 - No text inputs: phone folders via the folder tree, PC folder via native dialog. [[ADR-002-gpui-no-text-inputs]]
 - Every long operation (sync, scan, delete) has a **Stop** replacing its start button.
 - The delete confirmation always states whether queued files are on the PC. [[ADR-006-delete-list-backup-check]]
+- Colour roles: green = Sync (Sync to PC, ticks, progress), blue = Storage (Scan, Rescan, Add to sync), red = destructive and errors, amber = warnings, neutral outline = secondary actions (Choose, Clear, Stop, Retry, Cancel).
+- The Sync page phone row shows only with 2+ phones (the title bar already names the phone).
 
 ## Must-not-break rules
 

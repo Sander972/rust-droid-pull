@@ -25,6 +25,13 @@ RustDroidPull is a small Windows app with two pages:
 
 Your phone is never changed by a sync, and nothing on your PC is ever deleted. No extra software is needed: no Android SDK, no `adb.exe`.
 
+## Why it's fast
+
+- **100% Rust:** one small native `.exe` with a GPU-drawn UI. No Electron, no .NET, no Java, no runtime to install.
+- **No MTP:** when you plug a phone in, Windows Explorer talks to it over MTP, which is slow to open big folders, copies one file at a time and often stalls or gives up on large copies. RustDroidPull skips MTP and speaks the adb protocol straight over USB, the same channel Android developers use.
+- **Quick to browse:** folders open almost instantly. For the Storage page the phone adds up folder sizes itself, so the PC doesn't have to download a listing of every file.
+- **Quick to copy:** about 40 MB/s in our tests (300 MB plus 500 small files in about 10 seconds), and later syncs copy only new or changed files.
+
 ## Screenshots
 
 **Pick the folders to back up and where they go on the PC**

@@ -11,7 +11,7 @@ tags:
 
 ## Status
 
-Accepted (picked by the user, 2026-12-14). Not built yet: [[2026-12-14-sync-folder-tree]] (plan in `context/plans/`).
+Accepted (picked by the user, 2026-12-14). Built and device-verified 2026-12-14 ([[sync]], [[current-state]]).
 
 ## Context
 
@@ -25,8 +25,9 @@ User wants to tick several phone folders in a tree on the Sync page and see file
 ## Consequences
 
 - Existing copies made with the old single pair (e.g. `/sdcard/DCIM` → `D:\x\Camera\…`) re-download unless the user moves them once into the mirrored layout.
-- Delete list backup check changes from the folder pair to "inside a ticked folder + PC copy matches" ([[ADR-006-delete-list-backup-check]]). TODO: conflict — CLAUDE.md and [[constraints]] still say "against the Sync folder pair"; update when built.
+- Delete list backup check changes from the folder pair to "inside a ticked folder + PC copy matches" ([[ADR-006-delete-list-backup-check]]).
 - Removable SD card (outside `/sdcard`) cannot be picked.
+- The sync rescans the phone instead of reusing the estimate's scan (a few seconds per run; cache the scanned `Remote` if that hurts).
 
 ## Alternatives considered
 
@@ -36,4 +37,4 @@ User wants to tick several phone folders in a tree on the Sync page and see file
 
 ## Related files
 
-- [[sync]], [[delete-list]], `context/designs/2026-12-14-sync-folder-tree.md`
+- [[sync]], [[delete-list]], `src/tree.rs`, `src/sync.rs`, `src/main.rs` (Sync page)

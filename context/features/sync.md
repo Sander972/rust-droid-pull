@@ -52,6 +52,14 @@ Single-folder sync done and device-verified (except cable unplug mid-sync and St
 - A ticked folder deleted on the phone disappears from the tree but stays in the selection (counted as 0 files, cannot be unticked from the tree).
 - PC copies made by the old single-folder pair are not migrated: the user moves them once into `<PC>\<phone path>`.
 
+## Non-goals
+
+- Removable SD card (`/storage/XXXX-XXXX`) or anything outside `/sdcard`.
+- A different PC folder per phone folder.
+- Picking single files, or unticking a subfolder inside a ticked folder.
+- Reusing the estimate's scan for the sync (the sync rescans).
+- Automatic migration of PC copies made with the old single-folder pair.
+
 ## Open questions
 
 - Same path + same size → stamp mtime instead of downloading? Awaiting user ([[current-state]]).

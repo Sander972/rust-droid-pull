@@ -13,7 +13,7 @@ As of 2026-12-14 (sync folder tree built). Nothing pushed; the user pushes manua
 ## Current focus
 
 - Device-verify the features built while the phone was busy: [[delete-list]] (deleting, backup check in the confirmation) and Stop for sync, scan and delete.
-- Sync folder tree + pre-sync estimate ([[sync]], plan `context/plans/2026-12-14-sync-folder-tree.md`): built and device-verified 2026-12-14 (see below).
+- Sync folder tree + pre-sync estimate ([[sync]], [[ADR-007-multi-folder-sync-mirrored-layout]]): built and device-verified 2026-12-14 (see below).
 
 ## Verified on a real phone
 
@@ -34,13 +34,14 @@ Sync folder tree, OnePlus 8 Pro, release build (2026-12-14), test folders under 
 - Ticked folder deleted on the phone: counts as 0 files, no error, no reconnect loop; it stays in the selection ("N folders selected") with no way to untick it from the tree.
 - Found and fixed: ☑ rendered as a colour emoji, so covered and ticked looked the same; checkboxes are now drawn boxes.
 
-Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; design `context/designs/2026-12-14-custom-titlebar-flat-theme.md`):
+Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; see [[architecture]] UI theme and title bar):
 
 - Native caption hidden; title bar shows icon, name, version, Sync/Storage tabs, centred status, System/Light/Dark switch, Min/Max/Close. Tabs and theme switch clicked via `click.ps1`; light/dark both render; theme saved to settings line 4 and restored on launch.
 - Not yet checked by hand: window drag, Snap Layouts on Max hover, double-click to maximise, caption button hover, maximised layout, System mode following a Windows theme change, Storage chart and delete list in the light theme (the phone dropped off USB during the scan).
 
 ## In progress / untested
 
+- [[activity-bar]] (progress bar under the title bar + activity text at the top right, 2026-12-14): builds and tests pass, not yet seen in the running app or on a phone.
 - Unplugging the cable mid-sync (expected: stops with "Lost the phone… press Retry").
 - **No phone detected** badge (needs cable unplugged).
 - [[delete-list]], its backup check, Stop buttons: not yet run on a phone.
@@ -58,7 +59,7 @@ Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; design 
 
 - Multi-folder sync mirrored under one PC folder + automatic estimate: [[ADR-007-multi-folder-sync-mirrored-layout]].
 - Storage scan = `du` quick pass then exact walk: [[ADR-005-storage-scan-du-then-walk]].
-- Delete list with backup check against the Sync folder pair: [[ADR-006-delete-list-backup-check]].
+- Delete list with backup check against the Sync selection and PC folder: [[ADR-006-delete-list-backup-check]], [[ADR-007-multi-folder-sync-mirrored-layout]].
 
 ## Next likely tasks
 
@@ -69,7 +70,8 @@ Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; design 
 - Small: estimate shows ETA "~0s" next to "Up to date"; Data reads "0.0 MB / 0.0 MB" for tiny files (`mb()` has no KB step).
 - Optional: `tools\scroll.ps1` (WM_MOUSEWHEEL) for GUI tests ([[testing]]).
 - Badge shows phone label with serial, duplicated in the phone chip: could show just the name.
-- README screenshots added 2026-12-14 (`docs/screenshots/`, dark theme, placeholder PC folder), not yet committed: they still show the phone serial (badge + log) and a real Download file name in `sync-progress.png`; user to decide whether to mask or retake (test phone holds only ~295 MB, so the chart is mostly free space) ([[testing]]).
+- README screenshots retaken 2026-12-14 (`docs/screenshots/`, dark theme, placeholder PC folder, throwaway demo media removed afterwards; recipe in [[testing]]), not yet committed: the phone serial still shows in the badge and log ([[testing]]).
+- README "Why it's fast" section (2026-12-14): 100% Rust, adb protocol over USB instead of MTP, ~40 MB/s measured. User asked to claim "faster than any other program"; left out as unverified. TODO: time the same folder copy via Windows Explorer (MTP) vs the app and add the side-by-side number.
 - Report the libadb key-creation bug upstream ([[known-issues]]).
 - Delete list non-goals that may come back: "Copy to PC first" button in the confirmation; Gallery reindex after delete.
 
