@@ -1,0 +1,44 @@
+---
+type: guide
+status: active
+area: workflow
+tags:
+  - context
+  - guide
+---
+
+# Dev workflow
+
+## Purpose
+
+Build, run and check the app locally.
+
+## Commands
+
+```console
+cargo build --release                 # target/release/RustDroidPull.exe (no console: windows_subsystem in release)
+cargo test                            # unit tests in src/sync.rs and src/storage.rs (no phone needed)
+cargo test <name>                     # single test, e.g. cargo test du_builds_tree
+cargo clippy --all-targets            # expected clean
+cargo run --example probe -- /sdcard            # list phones and a phone folder
+cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
+```
+
+## Standard workflow
+
+1. Change engine code in `src/sync.rs` / `src/storage.rs` / `src/adb.rs`; add a unit test at the bottom of the module for pure logic.
+2. `cargo test`, `cargo clippy --all-targets`.
+3. Device check with `examples/` before touching the UI ([[testing]]).
+4. UI change in `src/main.rs`; verify with a screenshot ([[testing]]).
+5. Design-heavy features: superpowers spec/plan, then distill durable facts into `context/` (feature note, ADR) and archive the spec in `context/archive/superpowers/`.
+
+## Validation steps
+
+- `cargo test` and `cargo clippy --all-targets` clean.
+- Device run for anything touching adb, sync or storage.
+
+## Common pitfalls
+
+- Device runs need **no adb server** (`adb kill-server`); Android Studio / scrcpy also block USB ([[ADR-001-libadb-direct-usb]]).
+- Git Bash: prefix `MSYS_NO_PATHCONV=1` for `/sdcard`-style args.
+- `cargo build` "access denied" on `RustDroidPull.exe`: close the running app.

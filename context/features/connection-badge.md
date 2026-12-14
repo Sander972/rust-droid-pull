@@ -1,0 +1,46 @@
+---
+type: feature
+status: active
+area: ui
+tags:
+  - context
+  - feature
+---
+
+# Connection badge
+
+## Summary
+
+Title-row status chip that tracks the phone connection and offers a one-click fix per state.
+
+## Status
+
+Done. All states device-verified except **No phone detected**.
+
+## Key files
+
+- `src/main.rs` (`badge()`, `_watch`, `check_connection`, `Link`), `src/adb.rs` (`list_phones`, `adb_server_running`, `connect_watched`, `WatchedKey`)
+
+## Behavior
+
+- `_watch` every 2 s while idle: `list_phones` + `adb_server_running`; `phones_seen` decides whether to `check_connection`.
+- States (text → click action):
+  - **Connected · phone name**: ready.
+  - **adb server is using the phone · click to stop it**: runs `adb kill-server`. Android Studio / scrcpy must be closed by the user.
+  - **Tap Allow on the phone's USB debugging prompt** (yellow): phone does not trust the key yet. Click restarts the attempt, which shows the prompt again.
+  - **No phone detected**.
+  - **Connection error · click to retry**, details under the phone list.
+- In-flight check is a `Task`; dropping it cancels the attempt and frees the USB claim.
+
+## Edge cases
+
+- libadb waits for "Allow" with no timeout: check stays pending ([[known-issues]]).
+- Sync `Phase::Error` or failed browse → link reset to `Searching`.
+
+## Open questions
+
+- Badge shows label + serial, duplicated in the phone chip: show just the name?
+
+## Related decisions
+
+- [[ADR-001-libadb-direct-usb]]
