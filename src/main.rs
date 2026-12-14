@@ -920,6 +920,8 @@ impl RustDroidPull {
             .flex_col()
             .max_h(px(280.))
             .overflow_y_scroll()
+            // GPUI bubbles wheel events to every scroll container under the cursor, so stop here or the page scrolls too.
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .py_1()
             .rounded_md()
             .border_1()
