@@ -720,7 +720,7 @@ impl RustDroidPull {
                 if let Some(a) = free_from
                     && let Some(p) = ring_path(c, R0, R0 + RING * RINGS as f32, a, TAU)
                 {
-                    window.paint_path(p, hsla(0., 0., 1., 0.04));
+                    window.paint_path(p, rgb(t().surface));
                 }
                 if system > 0
                     && let Some(p) = ring_path(c, R0 + 1., R0 + RING - 1., system_arc.0 + 0.004, system_arc.1 - 0.004)
