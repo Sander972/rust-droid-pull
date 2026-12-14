@@ -1002,7 +1002,7 @@ impl Render for RustDroidPull {
                     .flex_col()
                     .gap_4()
                     .p_6()
-                    .child(div().flex().items_center().justify_between().gap_4().child(div().flex().items_center().gap_4().child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child("RustDroidPull")).child(tabs)).child(badge))
+                    .child(div().flex().items_center().justify_between().gap_4().child(div().flex().items_center().gap_4().child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child("RustDroidPull")).child(div().text_sm().text_color(rgb(MUTED)).child(concat!("v", env!("CARGO_PKG_VERSION")))).child(tabs)).child(badge))
                     .children(storage_page)
                     .when(self.page == Page::Sync, |d| d.child(
                         card()
