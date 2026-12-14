@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, GPUI 0.3, libadb 0.9, `ignore` (already a dependency). No new dependencies.
 
-**Spec:** `context/features/sync-folder-tree.md`
+**Spec:** `context/designs/2026-12-14-sync-folder-tree.md`
 
 ## Global Constraints
 
@@ -176,7 +176,7 @@ fn dry_run_stop_is_silent() {
 
 **Files:**
 - Modify: `src/main.rs` (stats in the progress card, rate saving)
-- Modify: `context/features/sync.md`, `context/features/delete-list.md`, `context/current-state.md`, `context/architecture.md` (sync section), `README.md` (one migration line), `context/features/sync-folder-tree.md` (`status: active`)
+- Modify: `context/features/sync.md`, `context/features/delete-list.md`, `context/current-state.md`, `context/architecture.md` (sync section), `README.md` (one migration line), `context/designs/2026-12-14-sync-folder-tree.md` (`status: active`)
 
 - [ ] **Step 1: Card.** `Phase::Scanning` + `s.dry_run`: show `s.message` ("Checking 3 folders…"), stats "–". `Phase::Estimated`: Files `"{total_files}"`, Data `human(total_bytes)`, Speed "–", ETA `"~" + dur(sync::estimate(total_bytes, total_files, self.rate.unwrap_or(sync::DEFAULT_RATE)))`, message `"Ready: {n} new or changed files"`, or "Up to date" when 0. Progress bar 0. Other phases unchanged.
 - [ ] **Step 2: Rate.** In `render`, when `shown_running && !running` and `s.phase == Done && !s.dry_run`, if `s.rate` is `Some(r)` set `self.rate = Some(r)` and `save()`.
