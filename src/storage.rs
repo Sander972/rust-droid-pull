@@ -92,19 +92,14 @@ pub struct Backup {
     pub examples: Vec<String>,
 }
 
-/// Which files under `items` (paths relative to /sdcard) are not on the PC, judged like a sync: inside the Sync phone folder, with a PC copy of the same size and mtime.
-pub fn backup(tree: &Node, items: &[String], phone_dir: &str, pc_dir: Option<&Path>) -> Backup {
-    let synced = match phone_dir.trim_end_matches('/') {
-        d if d == ROOT => Some(""),
-        d => d.strip_prefix(ROOT).and_then(|r| r.strip_prefix('/')),
-    };
+/// Which files under `items` (paths relative to /sdcard) are not on the PC, judged like a sync: inside a Sync folder of `selection`, with a PC copy of the same size and mtime at the same path under `pc_dir`.
+pub fn backup(tree: &Node, items: &[String], selection: &[String], pc_dir: Option<&Path>) -> Backup {
     let mut b = Backup::default();
     for item in items {
         let Some(node) = tree.find(item) else { continue };
         node.each_file(item, &mut |rel, file| {
             b.files += 1;
-            let in_sync = synced.and_then(|base| if base.is_empty() { Some(rel) } else { rel.strip_prefix(base)?.strip_prefix('/') });
-            let on_pc = matches!((in_sync, pc_dir), (Some(r), Some(pc)) if !sync::needs_pull(&sync::local_path(pc, r), file.size, file.mtime));
+            let on_pc = covered(selection, rel) && pc_dir.is_some_and(|pc| !sync::needs_pull(&sync::local_path(pc, rel), file.size, file.mtime));
             if !on_pc {
                 b.missing += 1;
                 b.missing_bytes += file.size;
@@ -394,18 +389,19 @@ mod tests {
     #[test]
     fn backup_compares_with_the_sync_folder() {
         let pc = std::env::temp_dir().join(format!("rdp-backup-{}", std::process::id()));
-        std::fs::create_dir_all(pc.join("Camera")).unwrap();
-        let f = std::fs::File::create(pc.join("Camera").join("a.jpg")).unwrap();
+        std::fs::create_dir_all(pc.join("DCIM").join("Camera")).unwrap();
+        let f = std::fs::File::create(pc.join("DCIM").join("Camera").join("a.jpg")).unwrap();
         f.set_len(10).unwrap();
         f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
         drop(f);
         let root = dir("sdcard", vec![dir("DCIM", vec![dir("Camera", vec![leaf("a.jpg", 10), leaf("b.jpg", 5)])]), leaf("x.bin", 7)]);
         let items = ["DCIM".to_string(), "x.bin".to_string()];
-        let b = backup(&root, &items, "/sdcard/DCIM/", Some(&pc));
+        let b = backup(&root, &items, &["DCIM".into()], Some(&pc));
         assert_eq!((b.files, b.missing, b.missing_bytes), (3, 2, 12));
         assert_eq!(b.examples, ["DCIM/Camera/b.jpg", "x.bin"]);
-        assert_eq!(backup(&root, &items, "/sdcard/DCIM", None).missing, 3, "no PC folder: nothing counts as copied");
-        assert_eq!(backup(&root, &items, "/sdcard/DCIMX", Some(&pc)).missing, 3);
+        assert_eq!(backup(&root, &items, &["DCIM".into()], None).missing, 3, "no PC folder: nothing counts as copied");
+        assert_eq!(backup(&root, &items, &["DCIMX".into()], Some(&pc)).missing, 3);
+        assert_eq!(backup(&root, &items, &["DCIM/Camera".into(), "x.bin".into()], Some(&pc)).missing, 2, "x.bin is selected but not on the PC");
         std::fs::remove_dir_all(pc).unwrap();
     }
 

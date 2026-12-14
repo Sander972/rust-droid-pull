@@ -379,7 +379,7 @@ impl RustDroidPull {
         self.confirm = Some(Confirm { items: items.clone(), size, backup: None });
         let (phone_dir, pc_dir) = (self.phone_dir.clone(), self.pc_dir.clone());
         cx.spawn(async move |this, cx| {
-            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &phone_dir, pc_dir.as_deref()) }).await;
+            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &tree::parse_selection(&phone_dir), pc_dir.as_deref()) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(c) = this.confirm.as_mut() {
                     c.backup = Some(backup);
