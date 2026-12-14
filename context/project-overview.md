@@ -43,7 +43,8 @@ Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-
 | `src/storage.rs` | storage scan, sunburst layout, delete list + unit tests |
 | `examples/probe.rs`, `examples/pull.rs` | headless device checks |
 | `tools/shot.ps1`, `tools/click.ps1` | GUI test helpers |
-| `README.md` | user-facing usage doc |
+| `README.md` | user-facing usage doc: plain language for end users (what it does, screenshots, how to use); developer detail stays in `context/` |
+| `docs/screenshots/` | README screenshots (`sync`, `sync-progress`, `storage`), dark theme, default window size |
 | `context/` | this knowledge base |
 
 Details: [[architecture]].

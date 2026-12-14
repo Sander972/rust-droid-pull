@@ -69,7 +69,7 @@ Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; design 
 - Small: estimate shows ETA "~0s" next to "Up to date"; Data reads "0.0 MB / 0.0 MB" for tiny files (`mb()` has no KB step).
 - Optional: `tools\scroll.ps1` (WM_MOUSEWHEEL) for GUI tests ([[testing]]).
 - Badge shows phone label with serial, duplicated in the phone chip: could show just the name.
-- README has no app screenshot yet: needs one with placeholder folders, not the real serial/paths ([[testing]]).
+- README screenshots added 2026-12-14 (`docs/screenshots/`, dark theme, placeholder PC folder), not yet committed: they still show the phone serial (badge + log) and a real Download file name in `sync-progress.png`; user to decide whether to mask or retake (test phone holds only ~295 MB, so the chart is mostly free space) ([[testing]]).
 - Report the libadb key-creation bug upstream ([[known-issues]]).
 - Delete list non-goals that may come back: "Copy to PC first" button in the confirmation; Gallery reindex after delete.
 
