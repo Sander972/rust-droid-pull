@@ -32,7 +32,7 @@ Built (`d5cb4b4`, `ec1a610`). TODO: device-test result not recorded.
 - Click folder slice → zoom; click centre or breadcrumb → up. Hit test by angle and radius (`hit`).
 - Panel: name, size, `N files · M items` once exact (else `quick estimate`); **Add to sync** (adds the shown folder to the sync selection, saves settings, switches to Sync; disabled at `/sdcard` and reads **In sync selection** when already covered); scrolling list of up to 300 children (`SHOWN`), then `N more items`; root footer: System and apps, Free space.
 - **Scan phone** / **Rescan**; result kept until rescan or phone change. Stop keeps the quick estimate and says sizes are estimates.
-- Window 1000 × 760.
+- Window 1120 × 816.
 
 ## Edge cases
 

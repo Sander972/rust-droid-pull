@@ -4,7 +4,7 @@
 
 # RustDroidPull
 
-**Pull a folder from your Android phone to your PC over USB, incrementally, with progress, speed, ETA and retry.**
+**Back up your Android phone's folders to your Windows PC over a USB cable, and see what fills up your phone.**
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-native-0078d4?logo=windows&logoColor=white)
@@ -16,56 +16,54 @@
 
 ---
 
-A native Windows desktop app written in Rust: [GPUI](https://gpui.rs) for the window, [libadb](https://crates.io/crates/libadb) to talk to the phone directly over USB, no `adb.exe` needed.
+## What it does
 
-## ✨ Highlights
+RustDroidPull is a small Windows app with two pages:
 
-| | |
-|---|---|
-| 🔁 **Incremental sync** | Only files that are new or changed on the phone (different size, or modification time off by more than 2 s) are copied. |
-| 🛡️ **One-way and safe** | Sync never changes or deletes anything on the phone, and never deletes on the PC; a PC copy that differs from the phone's is overwritten. |
-| 📊 **Storage page** | A sunburst chart of `/sdcard` to see what fills the phone, with a delete list for what you no longer need. |
-| ✅ **Backup check** | The delete list is the only thing that deletes on the phone, after a confirmation that says which files are not yet on the PC. |
-| 🔌 **Direct USB** | libadb + nusb claim the phone's USB interface; no adb server, no Android SDK. |
-| 🔄 **Retry and safe partials** | Each file gets 3 attempts with a fresh connection; downloads land in `<name>.rdp-part` and are renamed only when complete. |
+- **Sync**: tick the phone folders you want (photos, downloads, WhatsApp media...), pick a folder on your PC, press **Sync to PC**. The first run copies everything; later runs copy only what is new or changed.
+- **Storage**: a chart of what takes space on your phone. You can put big files or folders you no longer need on a delete list, and the app tells you which of them are not backed up on your PC yet before deleting anything.
 
-## 🚀 Use
+Your phone is never changed by a sync, and nothing on your PC is ever deleted. No extra software is needed: no Android SDK, no `adb.exe`.
 
-1. Enable USB debugging on the phone and connect it with a USB cable.
-2. Start `RustDroidPull` and watch the connection badge at the top right. It checks USB every 2 seconds and shows:
-   - **Connected · phone name**: ready.
-   - **adb server is using the phone · click to stop it**: libadb claims the phone's USB interface itself, so the adb server must not hold it. Clicking runs `adb kill-server`; close Android Studio or scrcpy yourself.
-   - **Tap Allow on the phone's USB debugging prompt**: the phone does not trust this PC's key yet. Clicking shows the prompt again if it was dismissed.
-   - **No phone detected**, or **Connection error · click to retry** with the details under the phone list.
-3. Tick the phone folders to copy in the folder tree, **Choose…** a PC folder, check the estimate (files, size, time) and press **Sync to PC**. Each folder lands under the PC folder with its phone path, e.g. `DCIM\Camera`.
+## Screenshots
 
-Upgrading from v0.1.0: the PC folder now mirrors phone paths (`DCIM\Camera`): move existing copies there once to avoid re-downloading them.
+**Pick the folders to back up and where they go on the PC**
 
-The app reuses adb's own key, `%USERPROFILE%\.android\adbkey` (`~/.android/adbkey` elsewhere, or `$ANDROID_USER_HOME/adbkey` when that is set), so a phone that already trusts this PC for adb does not ask again; without one, a key is created and the phone asks to allow it once. The last folders are remembered in `%APPDATA%\RustDroidPull\settings.txt`.
+![Sync page](docs/screenshots/sync.png)
 
-## 🔍 Details
+**Copying, with progress, speed and time left**
 
-- **Retry:** each file gets 3 attempts with a fresh connection in between (2 s, then 4 s pause). Files that still fail are listed; **Retry** runs the sync again, which copies only what is still missing.
-- **Safe partial files:** a file is downloaded to `<name>.rdp-part` and renamed into place only when complete, with the phone's modification time.
-- **Excluded by default:** hidden files and folders (`.*`), `.thumbnails`, `.trashed-*`, `*.tmp`, `*.log`, `node_modules/`, `build/`, `logs/`. An `exclude.txt` (gitignore syntax) next to the executable replaces this list.
-- Symlinks and special files on the phone are skipped. Folders the phone does not let adb read show up empty.
+![Sync in progress](docs/screenshots/sync-progress.png)
 
-## 🛠️ Build
+**See what fills the phone and build a delete list**
+
+![Storage page](docs/screenshots/storage.png)
+
+## How to use it
+
+1. On the phone, turn on **USB debugging** (Settings → Developer options) and plug it into the PC.
+2. Start `RustDroidPull.exe`. The status at the top tells you what to do next:
+   - **Connected · phone name**: ready to go.
+   - **Tap Allow on the phone's USB debugging prompt**: accept the prompt on the phone (only the first time).
+   - **adb server is using the phone · click to stop it**: another tool holds the phone; click to free it. Close Android Studio or scrcpy yourself.
+3. Tick folders, press **Choose…** to pick the PC folder, then **Sync to PC**.
+
+Each phone folder lands under the PC folder with the same path, e.g. `DCIM\Camera`. If a file fails, the app retries it, and **Retry** at the end copies whatever is still missing.
+
+## Good to know
+
+- **What counts as changed:** a different size, or a modification time that differs by more than 2 seconds.
+- **No half-copied files:** each file is downloaded to `<name>.rdp-part` and renamed only when complete.
+- **Skipped by default:** hidden files and folders (`.*`), `.thumbnails`, `.trashed-*`, `*.tmp`, `*.log`, `node_modules/`, `build/`, `logs/`. Put an `exclude.txt` (gitignore syntax) next to the exe to use your own list.
+- **Phone trust:** the app reuses adb's key (`%USERPROFILE%\.android\adbkey`), so a phone that already trusts this PC for adb is not asked again.
+- **Settings** (last folders, theme) are saved in `%APPDATA%\RustDroidPull\settings.txt`.
+- **Upgrading from v0.1.0:** the PC folder now mirrors phone paths (`DCIM\Camera`); move existing copies there once to avoid downloading them again.
+
+## Build from source
 
 ```console
-cargo build --release
-```
-
-The executable is `target/release/RustDroidPull.exe`, with the app icon from `assets/icon.ico` embedded by `build.rs`.
-
-## 🧪 Develop
-
-```console
+cargo build --release      # target/release/RustDroidPull.exe
 cargo test
-cargo run --example probe -- /sdcard            # list phones and a phone folder
-cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync with progress output
 ```
 
-Both examples need a connected phone and a stopped adb server.
-
-See [context/](context/project-overview.md) for the design, decisions, test procedures and open items.
+Developer notes, design and decisions are in [context/](context/project-overview.md).
