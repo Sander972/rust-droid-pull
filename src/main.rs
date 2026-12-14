@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
+use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
@@ -391,6 +391,36 @@ impl RustDroidPull {
             Link::Connected => (format!("Connected · {}", name()), t().sync, None),
             Link::Error(_) => ("Connection error · click to retry".into(), t().bad, Some(Self::check_connection)),
         }
+    }
+
+    /// What the app is doing now, for the title bar and the bar under it: text, fraction done (`None` = unknown, the bar sweeps) and colour.
+    fn activity(&self, s: &sync::Status) -> Option<(String, Option<f32>, u32)> {
+        let del = self.deletion.lock().unwrap();
+        if del.running {
+            return Some((format!("Deleting {} of {}", (del.done + 1).min(del.total), del.total), Some(del.done as f32 / del.total.max(1) as f32), t().bad));
+        }
+        drop(del);
+        let scan = self.scan.lock().unwrap();
+        if scan.running {
+            let text = if scan.tree.is_none() { "Measuring the phone…".into() } else { format!("Measuring folders · {} done", scan.folders) };
+            return Some((text, None, t().storage));
+        }
+        drop(scan);
+        if s.running {
+            return Some(if s.phase == Phase::Copying {
+                let left = s.eta().map_or_else(|| " · estimating time".into(), |e| format!(" · {} left", dur(e)));
+                (format!("Copying {} / {} files{left}", s.done_files, s.total_files), Some(s.progress()), t().sync)
+            } else {
+                (if s.message.is_empty() { "Connecting…".into() } else { s.message.clone() }, None, t().sync)
+            });
+        }
+        if self.listing {
+            return Some(("Loading folders…".into(), None, t().sync));
+        }
+        if self.stopping_adb || self.check.is_some() {
+            return Some((if self.stopping_adb { "Stopping the adb server…" } else { "Connecting…" }.into(), None, t().muted));
+        }
+        None
     }
 
     /// List the subfolders of `rel` (relative to /sdcard) into the tree; hidden folders are left out, since the sync skips them anyway.
@@ -1152,6 +1182,7 @@ impl Render for RustDroidPull {
         // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
         let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && self.pc_dir.is_some() && !self.selection.is_empty();
         let (badge_text, badge_color, badge_action) = self.badge();
+        let activity = self.activity(&s);
         let storage_page = (self.page == Page::Storage).then(|| self.storage_page(can_use_phone, cx));
         let tab = |id: &'static str, text: &'static str, page: Page, color: u32| {
             let on = self.page == page;
@@ -1256,6 +1287,7 @@ impl Render for RustDroidPull {
                     .flex()
                     .items_center()
                     .child(drag())
+                    .when_some(activity.clone(), |d, (text, _, _)| d.child(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis().window_control_area(WindowControlArea::Drag).child(text)))
                     .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgb(t().line)).child(theme_button("theme-system", "\u{E7F4}", "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", "Dark theme", Mode::Dark)))
                     .child(caption("minimize", "\u{E921}", WindowControlArea::Min, t().surface))
                     .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, WindowControlArea::Max, t().surface))
@@ -1302,6 +1334,13 @@ impl Render for RustDroidPull {
             .flex()
             .flex_col()
             .child(titlebar)
+            // Thin bar under the title bar for whatever runs; it sweeps when the amount of work is unknown. Always 3 px tall so the page does not jump.
+            .child(div().flex_none().relative().h(px(3.)).overflow_hidden().when_some(activity, |d, (_, fraction, color)| {
+                d.bg(rgb(t().surface)).child(match fraction {
+                    Some(f) => div().h_full().w(gpui::relative(f.clamp(0.0, 1.0))).bg(rgb(color)).into_any_element(),
+                    None => div().absolute().top_0().h_full().w(gpui::relative(0.3)).bg(rgb(color)).with_animation("sweep", Animation::new(Duration::from_millis(1400)).repeat(), |d, delta| d.left(gpui::relative(delta * 1.3 - 0.3))).into_any_element(),
+                })
+            }))
             .child(
                 div()
                     .id("page")
@@ -1416,7 +1455,7 @@ impl Render for RustDroidPull {
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
+        let bounds = Bounds::centered(None, size(px(1120.), px(816.)), cx);
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), appears_transparent: true, ..Default::default() }), ..Default::default() },
             |window, cx| cx.new(|cx| RustDroidPull::new(window, cx)),
