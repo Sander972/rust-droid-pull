@@ -8,7 +8,7 @@ tags:
 
 # Glossary
 
-- **Badge**: connection status chip in the title row; `badge()` maps `Link` + `check` + `prompted` to text, colour, click action. [[connection-badge]]
+- **Badge**: connection status in the centre of the custom title bar; `badge()` maps `Link` + `check` + `prompted` to text, colour, click action. [[connection-badge]]
 - **Link**: connection state enum in `main.rs` (e.g. `Searching`).
 - **Sync selection**: the phone folders ticked in the Sync page tree, relative to `/sdcard`, saved in `settings.txt` with the PC folder. Also used by the delete backup check.
 - **Estimate**: a dry-run sync that stops after comparing with the PC (`Phase::Estimated`), shown in the bottom card.

@@ -34,6 +34,11 @@ Sync folder tree, OnePlus 8 Pro, release build (2026-12-14), test folders under 
 - Ticked folder deleted on the phone: counts as 0 files, no error, no reconnect loop; it stays in the selection ("N folders selected") with no way to untick it from the tree.
 - Found and fixed: ☑ rendered as a colour emoji, so covered and ticked looked the same; checkboxes are now drawn boxes.
 
+Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; design `context/designs/2026-12-14-custom-titlebar-flat-theme.md`):
+
+- Native caption hidden; title bar shows icon, name, version, Sync/Storage tabs, centred status, System/Light/Dark switch, Min/Max/Close. Tabs and theme switch clicked via `click.ps1`; light/dark both render; theme saved to settings line 4 and restored on launch.
+- Not yet checked by hand: window drag, Snap Layouts on Max hover, double-click to maximise, caption button hover, maximised layout, System mode following a Windows theme change, Storage chart and delete list in the light theme (the phone dropped off USB during the scan).
+
 ## In progress / untested
 
 - Unplugging the cable mid-sync (expected: stops with "Lost the phone… press Retry").
@@ -46,6 +51,8 @@ Sync folder tree, OnePlus 8 Pro, release build (2026-12-14), test folders under 
 - None recorded.
 
 ## Recently decided
+
+- Custom title bar replaces the native caption and the header row; flat sections with colour roles (green sync, blue storage, red delete); System/Light/Dark theme.
 
 - Sync mirrors each ticked phone folder under the PC folder by its `/sdcard`-relative path; existing PC copies from the old single-folder pair must be moved once by hand (README note).
 

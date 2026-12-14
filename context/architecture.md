@@ -39,7 +39,7 @@ main.rs (GPUI, UI thread)
 
 - Engine thread owns one adb connection, writes progress into `Arc<Mutex<…>>`.
 - UI reads the status each poll tick; user actions call `start`/`stop` functions.
-- Settings: `%APPDATA%\RustDroidPull\settings.txt` (line 1 selected phone folders relative to `/sdcard`, tab-separated, an old absolute `/sdcard/...` folder also reads; line 2 PC folder; line 3 measured sync rate in weighted bytes/s, may be empty).
+- Settings: `%APPDATA%\RustDroidPull\settings.txt` (line 1 selected phone folders relative to `/sdcard`, tab-separated, an old absolute `/sdcard/...` folder also reads; line 2 PC folder; line 3 measured sync rate in weighted bytes/s, may be empty; line 4 theme `system`/`light`/`dark`, missing = system).
 - Excludes: `DEFAULT_EXCLUDES` in `sync.rs`, or `exclude.txt` next to the exe (replaces them).
 
 ## Runtime boundaries

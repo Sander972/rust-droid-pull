@@ -11,7 +11,7 @@ tags:
 
 ## Summary
 
-Title-row status chip that tracks the phone connection and offers a one-click fix per state.
+Status in the centre of the custom title bar that tracks the phone connection and offers a one-click fix per state. Plain text (and a window drag area) while it has no action; outlined and clickable only in the states that have one.
 
 ## Status
 
@@ -39,7 +39,7 @@ Done. All states device-verified except **No phone detected**.
 
 ## Open questions
 
-- Badge shows label + serial, duplicated in the phone chip: show just the name?
+- Badge shows label + serial; the phone chip row now only shows with 2+ phones, so the duplication is gone in the usual case. Show just the name?
 
 ## Related decisions
 
