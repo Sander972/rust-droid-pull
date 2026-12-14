@@ -112,6 +112,16 @@ pub fn stop(status: &Shared) {
     status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
 }
 
+/// The selection changed: a running estimate is stopped (it ends silently), a finished one is cleared so its numbers never show for the new selection. A real sync's status is left alone.
+pub fn drop_estimate(status: &Shared) {
+    let mut s = status.lock().unwrap();
+    if s.dry_run && s.running {
+        s.cancel.store(true, Ordering::Relaxed);
+    } else if s.dry_run {
+        *s = Status::default();
+    }
+}
+
 fn stopping(status: &Shared) -> bool {
     status.lock().unwrap().cancel.load(Ordering::Relaxed)
 }
@@ -371,6 +381,21 @@ mod tests {
         assert_eq!(stopped(s).message, "");
         let s = Status { total_files: 4, done_files: 1, ..Default::default() };
         assert_eq!(stopped(s).message, "Stopped. 1 of 4 files copied; Retry carries on.");
+    }
+
+    #[test]
+    fn drop_estimate_clears_or_stops_only_estimates() {
+        let shared: Shared = Arc::new(Mutex::new(Status { dry_run: true, phase: Phase::Estimated, total_files: 5, total_bytes: 9, ..Default::default() }));
+        drop_estimate(&shared);
+        let s = shared.lock().unwrap().clone();
+        assert_eq!((s.phase, s.total_files), (Phase::Idle, 0), "old numbers go away");
+        *shared.lock().unwrap() = Status { dry_run: true, running: true, phase: Phase::Scanning, ..Default::default() };
+        drop_estimate(&shared);
+        let running = shared.lock().unwrap().running;
+        assert!(running && stopping(&shared), "a running estimate is stopped, its thread ends it");
+        *shared.lock().unwrap() = Status { phase: Phase::Done, total_files: 3, ..Default::default() };
+        drop_estimate(&shared);
+        assert_eq!(shared.lock().unwrap().total_files, 3, "a real sync's result stays");
     }
 
     #[test]

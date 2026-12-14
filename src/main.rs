@@ -204,15 +204,9 @@ impl RustDroidPull {
         self.list_error = None;
     }
 
-    /// Estimate again in 1 s, stopping an estimate that is running now; a queued sync wins.
+    /// Estimate again in 1 s, stopping or clearing the current estimate; a queued sync wins.
     fn schedule_estimate(&mut self) {
-        let dry_running = {
-            let s = self.status.lock().unwrap();
-            s.running && s.dry_run
-        };
-        if dry_running {
-            sync::stop(&self.status);
-        }
+        sync::drop_estimate(&self.status);
         if self.next != Some(Next::Sync) {
             self.next = Some(Next::Estimate(Instant::now() + Duration::from_secs(1)));
         }
@@ -411,7 +405,7 @@ impl RustDroidPull {
 
     fn scan_phone(&mut self, cx: &mut Context<Self>) {
         let Some(serial) = self.serial() else { return };
-        if self.running() || self.link != Link::Connected || self.check.is_some() {
+        if self.busy() || self.link != Link::Connected {
             return;
         }
         self.zoom.clear();
@@ -482,7 +476,7 @@ impl RustDroidPull {
 
     fn delete_now(&mut self, cx: &mut Context<Self>) {
         let Some(serial) = self.serial() else { return };
-        if self.running() || self.link != Link::Connected || self.check.is_some() {
+        if self.busy() || self.link != Link::Connected {
             return;
         }
         if let Some(c) = self.confirm.take() {
@@ -508,7 +502,7 @@ impl RustDroidPull {
                 .when(b.missing > b.examples.len() as u64, |d| d.child(div().pl_3().text_sm().child("…"))),
         };
         let unsafe_delete = c.backup.as_ref().is_some_and(|b| b.missing > 0);
-        let can_delete = c.backup.is_some() && !self.running() && self.link == Link::Connected && self.check.is_none();
+        let can_delete = c.backup.is_some() && !self.busy() && self.link == Link::Connected;
         Some(
             div().id("confirm-backdrop").occlude().absolute().top_0().left_0().size_full().flex().items_center().justify_center().bg(hsla(0., 0., 0., 0.6)).child(
                 card()
@@ -836,13 +830,7 @@ impl RustDroidPull {
         if self.pc_dir.is_none() || self.selection.is_empty() || self.locked() {
             return;
         }
-        let dry_running = {
-            let s = self.status.lock().unwrap();
-            s.running && s.dry_run
-        };
-        if dry_running {
-            sync::stop(&self.status);
-        }
+        sync::drop_estimate(&self.status);
         self.next = Some(Next::Sync);
     }
 
@@ -1080,7 +1068,7 @@ impl Render for RustDroidPull {
             (true, n) => format!("Ready: {n} new or changed file{}", if n == 1 { "" } else { "s" }),
             _ => s.message.clone(),
         };
-        let can_use_phone = !self.running() && self.link == Link::Connected && self.check.is_none();
+        let can_use_phone = !self.busy() && self.link == Link::Connected;
         let copying = running && !s.dry_run;
         let locked = self.locked();
         // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
