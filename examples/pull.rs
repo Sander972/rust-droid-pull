@@ -3,14 +3,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rust_droid_pull::{adb, sync};
+use rust_droid_pull::{adb, sync, tree};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (phone_dir, pc_dir) = (args.next().expect("phone folder"), args.next().expect("pc folder"));
     let serial = adb::list_phones().expect("usb").first().expect("no phone").serial.clone();
     let status: sync::Shared = Arc::new(Mutex::new(sync::Status::default()));
-    assert!(sync::start(sync::Job { serial, phone_dir, pc_dir: pc_dir.into() }, status.clone()));
+    assert!(sync::start(sync::Job { serial, dirs: tree::parse_selection(&phone_dir), pc_dir: Some(pc_dir.into()), dry_run: false }, status.clone()));
     let mut printed = 0;
     loop {
         std::thread::sleep(Duration::from_millis(500));

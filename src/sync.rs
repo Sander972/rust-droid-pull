@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::adb::{self, Conn, Result};
+use crate::storage::ROOT;
 
 pub const RETRIES: u32 = 3;
 /// Same defaults as android-backup's exclude.txt; an `exclude.txt` next to the executable replaces them.
@@ -18,6 +19,8 @@ pub const DEFAULT_EXCLUDES: &str = "node_modules/\nbuild/\nlogs/\n*.tmp\n*.log\n
 // ponytail: fixed per-file overhead (bytes) weighting progress/ETA so folders of tiny files don't read as 0%; calibrate if ETA drifts.
 const FILE_COST: u64 = 64 * 1024;
 const PART_SUFFIX: &str = ".rdp-part";
+/// Weighted bytes per second assumed before any sync was measured (OnePlus 8 Pro over USB).
+pub const DEFAULT_RATE: f64 = 40e6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
@@ -26,6 +29,8 @@ pub enum Phase {
     Connecting,
     Scanning,
     Copying,
+    /// A dry run finished: `total_files` / `total_bytes` are what a sync would copy.
+    Estimated,
     Done,
     Error,
     Stopped,
@@ -48,6 +53,10 @@ pub struct Status {
     pub t0: Option<Instant>,
     /// Set by `stop`; the job checks it per folder and per chunk.
     pub cancel: Arc<AtomicBool>,
+    /// The job only estimates: it stops after comparing with the PC.
+    pub dry_run: bool,
+    /// Measured weighted bytes per second of the copy, set at Done when copying took at least 5 s.
+    pub rate: Option<f64>,
 }
 
 impl Status {
@@ -83,6 +92,22 @@ impl Status {
 
 pub type Shared = Arc<Mutex<Status>>;
 
+/// How long copying `files` files of `bytes` bytes takes at `rate` weighted bytes per second.
+pub fn estimate(bytes: u64, files: u64, rate: f64) -> Duration {
+    Duration::from_secs_f64((bytes + files * FILE_COST) as f64 / rate)
+}
+
+/// The end state of a job the user stopped; a stopped estimate says nothing, since a new one follows.
+fn stopped(mut s: Status) -> Status {
+    s.phase = Phase::Stopped;
+    if !s.dry_run {
+        s.message = format!("Stopped. {} of {} files copied; Retry carries on.", s.done_files, s.total_files);
+        let m = s.message.clone();
+        s.log(m);
+    }
+    s
+}
+
 pub fn stop(status: &Shared) {
     status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
 }
@@ -111,19 +136,19 @@ pub fn excludes_from(text: &str) -> Gitignore {
     b.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// Phone file → (size, mtime), keyed by path relative to the chosen folder ("a/b.jpg").
+/// Phone file → (size, mtime), keyed by path relative to /sdcard ("DCIM/Camera/a.jpg").
 pub type Remote = BTreeMap<String, (u64, i64)>;
 
-async fn scan(conn: &mut Conn, root: &str, excludes: &Gitignore, status: &Shared) -> Result<Remote> {
+/// Every file below the `dirs` (paths relative to /sdcard), minus the excludes.
+async fn scan(conn: &mut Conn, dirs: &[String], excludes: &Gitignore, status: &Shared) -> Result<Remote> {
     let mut files = Remote::new();
-    let mut stack = vec![String::new()];
+    let mut stack = dirs.to_vec();
     while let Some(rel_dir) = stack.pop() {
         if stopping(status) {
             return Err("stopped".into());
         }
-        let dir = if rel_dir.is_empty() { root.to_string() } else { format!("{root}/{rel_dir}") };
-        for e in adb::list_dir(conn, &dir).await? {
-            let rel = if rel_dir.is_empty() { e.name.clone() } else { format!("{rel_dir}/{}", e.name) };
+        for e in adb::list_dir(conn, &format!("{ROOT}/{rel_dir}")).await? {
+            let rel = format!("{rel_dir}/{}", e.name);
             if excludes.matched(&rel, e.is_dir).is_ignore() {
                 continue;
             }
@@ -184,8 +209,11 @@ async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, stat
 
 pub struct Job {
     pub serial: String,
-    pub phone_dir: String,
-    pub pc_dir: PathBuf,
+    /// Phone folders relative to /sdcard; each lands at the same path under `pc_dir`.
+    pub dirs: Vec<String>,
+    /// `None` only for a dry run: everything counts as new.
+    pub pc_dir: Option<PathBuf>,
+    pub dry_run: bool,
 }
 
 /// Run a sync on its own thread and runtime, reporting into `status`.
@@ -195,17 +223,14 @@ pub fn start(job: Job, status: Shared) -> bool {
         if s.running {
             return false;
         }
-        *s = Status { running: true, phase: Phase::Connecting, t0: Some(Instant::now()), ..Default::default() };
+        *s = Status { running: true, phase: Phase::Connecting, t0: Some(Instant::now()), dry_run: job.dry_run, ..Default::default() };
     }
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
         let result = rt.block_on(run(&job, &status));
         with(&status, |s| {
             if result.is_err() && s.cancel.load(Ordering::Relaxed) {
-                s.phase = Phase::Stopped;
-                s.message = format!("Stopped. {} of {} files copied; Retry carries on.", s.done_files, s.total_files);
-                let m = s.message.clone();
-                s.log(m);
+                *s = stopped(std::mem::take(&mut *s));
             } else if let Err(e) = result {
                 s.phase = Phase::Error;
                 s.message = e.clone();
@@ -219,27 +244,36 @@ pub fn start(job: Job, status: Shared) -> bool {
 }
 
 async fn run(job: &Job, status: &Shared) -> Result<()> {
-    let root = match job.phone_dir.trim_end_matches('/') {
-        "" => "/".to_string(),
-        r => r.to_string(),
+    let pc_dir = match &job.pc_dir {
+        Some(p) => p.as_path(),
+        None if job.dry_run => Path::new(""),
+        None => return Err("Choose a PC folder first.".into()),
     };
     with(status, |s| s.log(format!("Connecting to {}", job.serial)));
     let mut conn = adb::connect(&job.serial).await?;
+    let n = job.dirs.len();
+    let folders = format!("{n} folder{}", if n == 1 { "" } else { "s" });
     with(status, |s| {
         s.phase = Phase::Scanning;
-        s.message = format!("Scanning {root} ...");
-        s.log(format!("Scanning {root}"));
+        s.message = if job.dry_run { format!("Checking {folders}…") } else { format!("Scanning {folders} ...") };
+        s.log(format!("Scanning {}", job.dirs.iter().map(|d| format!("{ROOT}/{d}")).collect::<Vec<_>>().join(", ")));
     });
-    let files = scan(&mut conn, &root, &load_excludes(), status).await?;
-    let todo: Vec<(&String, &(u64, i64))> = files.iter().filter(|(rel, (size, mtime))| needs_pull(&local_path(&job.pc_dir, rel), *size, *mtime)).collect();
+    let files = scan(&mut conn, &job.dirs, &load_excludes(), status).await?;
+    let todo: Vec<(&String, &(u64, i64))> = files.iter().filter(|(rel, (size, mtime))| job.pc_dir.is_none() || needs_pull(&local_path(pc_dir, rel), *size, *mtime)).collect();
     let total: u64 = todo.iter().map(|(_, (size, _))| size).sum();
     with(status, |s| {
         s.log(format!("{} files on phone, {} new/changed ({:.1} MB)", files.len(), todo.len(), total as f64 / 1e6));
-        s.phase = Phase::Copying;
-        s.message.clear();
-        s.started = Some(Instant::now());
         s.total_files = todo.len() as u64;
         s.total_bytes = total;
+        s.message.clear();
+    });
+    if job.dry_run {
+        with(status, |s| s.phase = Phase::Estimated);
+        return Ok(());
+    }
+    with(status, |s| {
+        s.phase = Phase::Copying;
+        s.started = Some(Instant::now());
     });
 
     let mut conn = Some(conn);
@@ -248,8 +282,8 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
         if stopping(status) {
             return Err("stopped".into());
         }
-        let remote = format!("{}/{rel}", root.trim_end_matches('/'));
-        let local = local_path(&job.pc_dir, rel);
+        let remote = format!("{ROOT}/{rel}");
+        let local = local_path(pc_dir, rel);
         with(status, |s| s.current = remote.clone());
         for attempt in 1..=RETRIES {
             let result = match conn.as_mut() {
@@ -283,6 +317,8 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
         });
     }
     with(status, |s| {
+        let secs = s.started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        s.rate = (secs >= 5.0).then(|| (s.done_bytes + s.done_files * FILE_COST) as f64 / secs);
         s.phase = Phase::Done;
         s.message = format!("Done. {} copied, {} failed.", s.total_files - s.failed.len() as u64, s.failed.len());
         let m = s.message.clone();
@@ -321,6 +357,20 @@ mod tests {
         assert!(needs_pull(&f, 3, 1_700_000_010), "mtime changed");
         assert!(needs_pull(&f, 4, 1_700_000_000), "size changed");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn estimate_weights_files() {
+        assert_eq!(estimate(40_000_000, 0, DEFAULT_RATE), Duration::from_secs(1));
+        assert_eq!(estimate(0, 625, DEFAULT_RATE).as_secs(), 1, "625 files x 64 KiB ≈ 40 MB");
+    }
+
+    #[test]
+    fn dry_run_stop_is_silent() {
+        let s = Status { dry_run: true, ..Default::default() };
+        assert_eq!(stopped(s).message, "");
+        let s = Status { total_files: 4, done_files: 1, ..Default::default() };
+        assert_eq!(stopped(s).message, "Stopped. 1 of 4 files copied; Retry carries on.");
     }
 
     #[test]

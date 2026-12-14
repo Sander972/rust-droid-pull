@@ -13,6 +13,7 @@ use gpui::{App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, Mous
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
+use rust_droid_pull::tree;
 
 const BG: u32 = 0x15171a;
 const CARD: u32 = 0x1e2125;
@@ -727,7 +728,7 @@ impl RustDroidPull {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let (Some(serial), Some(pc_dir)) = (self.serial(), self.pc_dir.clone()) else { return };
         self.browser = None;
-        sync::start(sync::Job { serial, phone_dir: self.phone_dir.clone(), pc_dir }, self.status.clone());
+        sync::start(sync::Job { serial, dirs: tree::parse_selection(&self.phone_dir), pc_dir: Some(pc_dir), dry_run: false }, self.status.clone());
         cx.notify();
     }
 }
