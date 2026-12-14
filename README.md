@@ -39,6 +39,14 @@ Your phone is never changed by a sync, and nothing on your PC is ever deleted. N
 
 ![Storage page](docs/screenshots/storage.png)
 
+## Install
+
+- **winget:** `winget install Sander972.RustDroidPull` (update later with `winget upgrade Sander972.RustDroidPull`).
+- **Installer:** download `RustDroidPull-<version>-setup.exe` from [Releases](https://github.com/Sander972/rust-droid-pull/releases) and run it. No admin rights needed; to update, run the newer setup over the old one.
+- **Portable:** download `RustDroidPull-<version>-portable.exe` from Releases and run it from anywhere.
+
+The files are not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
+
 ## How to use it
 
 1. On the phone, turn on **USB debugging** (Settings → Developer options) and plug it into the PC.

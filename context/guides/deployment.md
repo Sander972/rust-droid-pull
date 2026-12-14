@@ -17,7 +17,28 @@ Produce and publish the app.
 
 ```console
 cargo build --release   # target/release/RustDroidPull.exe, no console window (windows_subsystem = "windows")
+iscc /DAppVersion=0.1.0 installer\RustDroidPull.iss   # target\installer\RustDroidPull-0.1.0-setup.exe (Inno Setup 6: winget install JRSoftware.InnoSetup)
 ```
+
+## Installer
+
+- `installer/RustDroidPull.iss` (Inno Setup): per-user install, no admin prompt, into `%LOCALAPPDATA%\Programs\RustDroidPull` (so `exclude.txt` next to the exe stays editable). Start menu shortcut, optional desktop shortcut, uninstaller in Apps. Settings in `%APPDATA%\RustDroidPull` are kept on uninstall.
+- `AppId` `{CEBB2846-4EFF-4835-B08D-FAD0E953A369}` ties upgrades and uninstall together: **never change it**. Installing a newer setup over an older one upgrades in place (Restart Manager asks to close a running app).
+- Silent switches (used by winget): `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Verified on 2026-12-14: silent install, uninstall registry entry (`HKCU\...\Uninstall\{AppId}_is1`, DisplayVersion from `/DAppVersion`), silent uninstall.
+- Not code-signed: SmartScreen shows "Windows protected your PC" until the file gains reputation. winget accepts unsigned installers (they go through Microsoft's malware scan).
+
+## Release (GitHub)
+
+1. Bump `version` in `Cargo.toml`, commit.
+2. Create tag `v<version>` and push `main` plus the tag (the user does this).
+3. `.github/workflows/release.yml` checks the tag equals `v` + Cargo version, runs tests, builds, compiles the installer, and creates the GitHub release with `RustDroidPull-<ver>-setup.exe`, `RustDroidPull-<ver>-portable.exe` and generated notes.
+
+## winget
+
+- Package id `Sander972.RustDroidPull`, installer type `inno`, scope `user`. Users: `winget install Sander972.RustDroidPull`; updates with `winget upgrade Sander972.RustDroidPull` (or `--all`).
+- The first version is submitted by hand (the automation can only update an existing package): after the first GitHub release, run `wingetcreate new https://github.com/Sander972/rust-droid-pull/releases/download/v<ver>/RustDroidPull-<ver>-setup.exe` (`winget install Microsoft.WingetCreate`), fill in id/publisher/license/description, let it submit the PR to `microsoft/winget-pkgs`, wait for the merge.
+- Then enable the `winget` job of `release.yml`: fork `microsoft/winget-pkgs` to the Sander972 account, create a classic PAT with `public_repo` scope, add it as repo secret `WINGET_TOKEN`, and set repo variable `WINGET_ENABLED=true`. Every later tag then opens the winget-pkgs update PR automatically (`vedantmgoyal9/winget-releaser`).
+- The winget job lives in the same workflow because releases created with `GITHUB_TOKEN` do not trigger other workflows (an `on: release` workflow would never fire).
 
 ## Standard workflow
 
@@ -34,4 +55,4 @@ cargo build --release   # target/release/RustDroidPull.exe, no console window (w
 - Close a running `RustDroidPull.exe` before building.
 - Icon: `assets/icon.ico` (16-256 px) is embedded by `build.rs` (winresource) as resource ID 1, which Explorer shows on the exe and GPUI loads for the window and taskbar. `assets/icon.png` is the README logo. To change it, replace both and rebuild.
 - Icon source: `Gemini_Generated_Image_ejvzioejvzioejvz.jpeg` (1024 px, white background, dark rounded square at px 135..888). Assets were made with Pillow (`python -m pip install pillow`): crop 137..887, resize, rounded-rect alpha mask radius 20.5 % (4x supersampled), save PNG 512 px and ICO 16/24/32/48/64/128/256. TODO: source file still untracked in repo root; user to decide keep/move/delete.
-- TODO: no installer, packaging or signing process recorded.
+- TODO: no code signing.

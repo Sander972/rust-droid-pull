@@ -1,0 +1,50 @@
+# Push a tag vX.Y.Z (matching Cargo.toml's version) to build the installer and publish a GitHub release; the winget job then opens a PR to microsoft/winget-pkgs.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        shell: bash
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$ver"; exit 1; }
+          echo "VER=$ver" >> "$GITHUB_ENV"
+
+      - run: cargo test --release
+      - run: cargo build --release
+
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VER installer\RustDroidPull.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\RustDroidPull.exe "target\installer\RustDroidPull-$env:VER-portable.exe"
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" target/installer/* --title "RustDroidPull $VER" --generate-notes
+
+  # Enable after the first version is in winget (see context/guides/deployment.md): repo variable WINGET_ENABLED=true and secret WINGET_TOKEN (classic PAT, public_repo scope).
+  winget:
+    needs: release
+    if: vars.WINGET_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Sander972.RustDroidPull
+          installers-regex: '-setup\.exe$'
+          release-tag: ${{ github.ref_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
