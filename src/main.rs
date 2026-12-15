@@ -117,6 +117,8 @@ struct RustDroidPull {
     /// Phone folders to sync, relative to /sdcard.
     selection: Vec<String>,
     pc_dir: Option<PathBuf>,
+    /// The folder dialog could not open.
+    pick_failed: bool,
     /// Listed phone folders (relative to /sdcard, `""` = /sdcard) → their subfolder names.
     children: HashMap<String, Vec<String>>,
     /// Folders expanded in the tree.
@@ -203,7 +205,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, selection, pc_dir, pick_failed: false, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -520,16 +522,18 @@ impl RustDroidPull {
     fn choose_pc_dir(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Copy phone files into this folder".into()) });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = rx.await
-                && let Some(path) = paths.pop()
-            {
-                let _ = this.update(cx, |this, cx| {
+            let Ok(answer) = rx.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.pick_failed = answer.is_err();
+                if let Ok(Some(mut paths)) = answer
+                    && let Some(path) = paths.pop()
+                {
                     this.pc_dir = Some(path);
                     this.save();
                     this.schedule_estimate();
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -1502,6 +1506,8 @@ impl Render for RustDroidPull {
                                     this.choose_pc_dir(cx)
                                 }
                             }))))
+                            // Without a portal Linux has no folder dialog, and the button would seem dead.
+                            .when(self.pick_failed, |d| d.child(div().text_sm().text_color(rgb(t().bad)).child(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." })))
                             .child(
                                 div()
                                     .flex()
