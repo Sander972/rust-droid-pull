@@ -6,5 +6,6 @@ pub mod settings;
 pub mod storage;
 
 pub mod sync;
+pub mod trace;
 pub mod tree;
 pub mod udev;
