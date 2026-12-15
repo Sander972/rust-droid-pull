@@ -1,0 +1,2 @@
+# Lets the person logged in at this computer use Android phones with USB debugging on (RustDroidPull talks to them directly over USB).
+SUBSYSTEM=="usb", ENV{ID_USB_INTERFACES}=="*:ff4201:*", TAG+="uaccess"

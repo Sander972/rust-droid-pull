@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
+use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::paths;
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
-use rust_droid_pull::tree;
+use rust_droid_pull::{tree, udev};
 
 /// Colours of one theme. Roles: `sync` (green) for copying to the PC, `storage` (blue) for the Storage page, `bad` (red) for deleting and errors.
 #[derive(Clone, Copy)]
@@ -75,6 +75,8 @@ enum Link {
     Searching,
     NoPhone,
     InUse,
+    /// Linux only: the user may not open the phone's USB device; the Sync page explains how to allow it.
+    NoPermission,
     Connected,
     Error(String),
 }
@@ -110,6 +112,8 @@ struct RustDroidPull {
     /// Set by the attempt in `check` when the phone shows its "Allow USB debugging?" dialog.
     prompted: Arc<AtomicBool>,
     stopping_adb: bool,
+    /// The USB access command was copied from the panel.
+    copied: bool,
     /// Phone folders to sync, relative to /sdcard.
     selection: Vec<String>,
     pc_dir: Option<PathBuf>,
@@ -139,6 +143,8 @@ struct RustDroidPull {
     shown_running: bool,
     mode: Mode,
     icon: Arc<gpui::Image>,
+    /// Fixed-width font for the log and commands.
+    mono: SharedString,
     /// Linux: the left button went down on a title bar drag area, so moving the mouse moves the window.
     title_press: Rc<Cell<bool>>,
     _poll: Task<()>,
@@ -197,7 +203,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -353,12 +359,48 @@ impl RustDroidPull {
                         Link::Connected
                     }
                     Err(adb::ConnectError::InUse) => Link::InUse,
+                    Err(adb::ConnectError::NoPermission) => Link::NoPermission,
                     Err(e) => Link::Error(e.to_string()),
                 };
+                this.copied &= this.link == Link::NoPermission;
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    /// Whether Linux keeps the user from opening the phone. Stays true while the watcher retries, so the panel does not flicker, until the phone answers with its prompt.
+    fn blocked(&self) -> bool {
+        self.link == Link::NoPermission && !(self.check.is_some() && self.prompted.load(Ordering::Relaxed))
+    }
+
+    /// Why Linux blocks the phone and the command that allows it. The app never runs the command itself: it needs the administrator password.
+    fn usb_access_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        section()
+            .id("usb-access")
+            .gap_3()
+            .p_4()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(t().warn))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(t().warn)).child("Linux is blocking access to your phone"))
+            .child("Your phone is plugged in, but Linux only lets the administrator talk to USB devices directly. RustDroidPull needs that access to copy files.")
+            .child("Run this once in a terminal (it asks for your password):")
+            .child(div().p_3().rounded_md().bg(rgb(t().surface)).text_sm().font_family(self.mono.clone()).child(udev::INSTALL))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(accent(button("copy-command", if self.copied { "Copied ✓" } else { "Copy command" }, true), t().sync, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(udev::INSTALL.into()));
+                        this.copied = true;
+                        cx.notify();
+                    })))
+                    .child(button("check-again", "Check again", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_connection(cx)))),
+            )
+            .child(label("What it does: adds a small rule file that lets the person logged in at this computer use Android phones with USB debugging on, then reloads the rules so it works right away. It changes nothing on the phone."))
+            .child(label("This message goes away by itself once it worked. If it stays, unplug the phone and plug it back in."))
+            .child(label_text(format!("To undo it: {}", udev::UNDO)))
     }
 
     fn stop_adb_server(&mut self, cx: &mut Context<Self>) {
@@ -387,7 +429,7 @@ impl RustDroidPull {
         if self.stopping_adb {
             return ("Stopping the adb server…".into(), t().muted, None);
         }
-        if self.check.is_some() {
+        if self.check.is_some() && !self.blocked() {
             return if self.prompted.load(Ordering::Relaxed) {
                 // Clicking re-sends the key, which shows the dialog again if it was dismissed.
                 ("Tap Allow on the phone's USB debugging prompt".into(), t().warn, Some(Self::check_connection))
@@ -399,6 +441,13 @@ impl RustDroidPull {
             Link::Searching => ("Looking for phones…".into(), t().muted, None),
             Link::NoPhone => ("No phone detected".into(), t().muted, None),
             Link::InUse => ("adb server is using the phone · click to stop it".into(), t().bad, Some(Self::stop_adb_server)),
+            Link::NoPermission => {
+                let show_panel: BadgeAction = |this, cx| {
+                    this.page = Page::Sync;
+                    cx.notify();
+                };
+                ("Linux is blocking USB access".into(), t().warn, Some(show_panel))
+            }
             Link::Connected => (format!("Connected · {}", name()), t().sync, None),
             Link::Error(_) => ("Connection error · click to retry".into(), t().bad, Some(Self::check_connection)),
         }
@@ -428,7 +477,7 @@ impl RustDroidPull {
         if self.listing {
             return Some(("Loading folders…".into(), None, t().sync));
         }
-        if self.stopping_adb || self.check.is_some() {
+        if self.stopping_adb || (self.check.is_some() && !self.blocked()) {
             return Some((if self.stopping_adb { "Stopping the adb server…" } else { "Connecting…" }.into(), None, t().muted));
         }
         None
@@ -1023,6 +1072,16 @@ impl RustDroidPull {
     }
 }
 
+/// The fixed-width font to use. GPUI does not know the generic name "monospace", so on Linux take the first common one that is installed.
+fn mono_font(cx: &App) -> SharedString {
+    if !LINUX {
+        return "Consolas".into();
+    }
+    let installed = cx.text_system().all_font_names();
+    let common = ["DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Ubuntu Mono", "Ubuntu Sans Mono", "Adwaita Mono", "Source Code Pro", "Hack", "FreeMono"];
+    common.into_iter().find(|f| installed.iter().any(|i| i == f)).unwrap_or("monospace").into()
+}
+
 /// Make a title bar part move the window when dragged and toggle maximize on double-click: Windows does it by itself for a `Drag` area, on Linux the app has to.
 fn drag_area<E: InteractiveElement>(el: E, press: &Rc<Cell<bool>>) -> E {
     let el = el.window_control_area(WindowControlArea::Drag);
@@ -1394,7 +1453,7 @@ impl Render for RustDroidPull {
 
         let progress = s.progress().clamp(0.0, 1.0);
         let pc_text = self.pc_dir.as_ref().map(|p| p.display().to_string());
-        let folder_tree = self.folder_tree(locked, cx);
+        let folder_tree = if self.blocked() { self.usb_access_panel(cx).into_any_element() } else { self.folder_tree(locked, cx).into_any_element() };
         let n = self.selection.len();
         let example = paths::show(self.selection.first().map_or("DCIM/Camera", |r| r));
         let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
@@ -1436,7 +1495,7 @@ impl Render for RustDroidPull {
                             .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgb(t().bad)).child(e)))
                             .child(heading("Phone folders", t().sync))
                             .child(folder_tree)
-                            .child(label_text(tree_hint))
+                            .when(!self.blocked(), |d| d.child(label_text(tree_hint)))
                             .child(heading("PC folder", t().sync).pt_2())
                             .child(div().flex().gap_2().child(field(pc_text.clone().unwrap_or_else(|| "Choose where the files go".into()), pc_text.is_none())).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
@@ -1518,7 +1577,7 @@ impl Render for RustDroidPull {
                                         .rounded_md()
                                         .bg(rgb(t().surface))
                                         .text_xs()
-                                        .font_family(if LINUX { "monospace" } else { "Consolas" })
+                                        .font_family(self.mono.clone())
                                         .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
                                 )
                             }),

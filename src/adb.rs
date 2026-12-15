@@ -77,10 +77,11 @@ fn host_key() -> Result<AdbKey> {
     store::load_or_generate(&dir, &mut OsRng, name).map_err(|e| err(&e))
 }
 
-/// Why connecting failed. `InUse`: another program, normally the adb server, holds the phone's USB interface.
+/// Why connecting failed. `InUse`: another program, normally the adb server, holds the phone's USB interface. `NoPermission`: Linux does not let this user open the USB device ([`crate::udev`] fixes it).
 #[derive(Debug)]
 pub enum ConnectError {
     InUse,
+    NoPermission,
     Failed(String),
 }
 
@@ -88,6 +89,7 @@ impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InUse => f.write_str("The phone is in use by another program: stop the adb server (adb kill-server) and close Android Studio/scrcpy."),
+            Self::NoPermission => f.write_str("Linux is blocking access to the phone's USB device."),
             Self::Failed(e) => f.write_str(e),
         }
     }
@@ -126,13 +128,18 @@ pub async fn connect(serial: &str) -> std::result::Result<Conn, ConnectError> {
     connect_watched(serial, Arc::default()).await
 }
 
+fn connect_error(e: UsbConnectError) -> ConnectError {
+    match e {
+        UsbConnectError::Claim(_) => ConnectError::InUse,
+        UsbConnectError::Open(e) if cfg!(target_os = "linux") && e.kind() == std::io::ErrorKind::PermissionDenied => ConnectError::NoPermission,
+        e => ConnectError::Failed(e.to_string()),
+    }
+}
+
 /// Like `connect`, setting `prompted` while the phone shows its USB debugging dialog (the call then waits for the user).
 pub async fn connect_watched(serial: &str, prompted: Arc<AtomicBool>) -> std::result::Result<Conn, ConnectError> {
     let key = host_key().map_err(ConnectError::Failed)?;
-    let transport = connect_by_selector(UsbSelector::Serial(serial)).map_err(|e| match e {
-        UsbConnectError::Claim(_) => ConnectError::InUse,
-        e => ConnectError::Failed(e.to_string()),
-    })?;
+    let transport = connect_by_selector(UsbSelector::Serial(serial)).map_err(connect_error)?;
     Connection::connect(transport, WatchedKey { key, prompted }, HostBanner::Features(&[Feature::ShellV2, Feature::StatV2, Feature::LsV2, Feature::SendrecvV2]), ConnectionConfig::new())
         .await
         .map_err(|e| ConnectError::Failed(format!("connect: {e} (unlock the phone and accept the USB debugging prompt)")))
@@ -182,6 +189,19 @@ pub async fn list_dir(conn: &mut Conn, path: &str) -> Result<Vec<Entry>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use super::*;
+
+    #[test]
+    fn blocked_usb_is_told_apart_from_other_failures() {
+        let blocked = connect_error(UsbConnectError::Open(Error::from(ErrorKind::PermissionDenied)));
+        // On Windows the udev advice would be wrong.
+        assert!(if cfg!(target_os = "linux") { matches!(blocked, ConnectError::NoPermission) } else { matches!(blocked, ConnectError::Failed(_)) });
+        assert!(matches!(connect_error(UsbConnectError::Open(Error::from(ErrorKind::NotFound))), ConnectError::Failed(_)));
+        assert!(matches!(connect_error(UsbConnectError::Claim(Error::from(ErrorKind::ResourceBusy))), ConnectError::InUse));
+    }
+
     #[cfg(unix)]
     #[test]
     fn private_file_is_owner_only() {
