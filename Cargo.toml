@@ -1,6 +1,6 @@
 [package]
 name = "rust-droid-pull"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "RustDroidPull: copy a folder from an Android phone to the PC over USB, incrementally, with progress, ETA and retry"
 license = "MIT"
