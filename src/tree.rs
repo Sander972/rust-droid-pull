@@ -1,6 +1,7 @@
 //! Sync folder selection: tick states, the rows of the lazy phone folder tree, and the settings line that stores the selection.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use crate::storage::{self, ROOT};
 
@@ -80,9 +81,57 @@ pub fn join_selection(selection: &[String]) -> String {
     selection.join("\t")
 }
 
+/// A ticked phone folder (relative to /sdcard) and the PC folder that receives what is inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Route {
+    pub rel: String,
+    pub dest: PathBuf,
+}
+
+/// PC path of a phone path: the covering route's dest plus the rest; the dest itself for the route's own folder.
+pub fn local(routes: &[Route], rel: &str) -> Option<PathBuf> {
+    let route = routes.iter().find(|r| inside(rel, &r.rel))?;
+    Some(join(&route.dest, &rel[route.rel.len()..]))
+}
+
+/// `dir` plus a phone path, which always uses `/`.
+pub fn join(dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/').filter(|p| !p.is_empty()).fold(dir.to_path_buf(), |p, part| p.join(part))
+}
+
+/// Whether two PC folders are equal or one lies inside the other, ignoring case on Windows.
+fn overlap(a: &Path, b: &Path) -> bool {
+    let same = |a: Component, b: Component| if cfg!(windows) { a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase() } else { a == b };
+    a.components().zip(b.components()).all(|(a, b)| same(a, b))
+}
+
+/// The first two routes whose dests are equal or nested: files with equal names would overwrite each other.
+pub fn first_clash(routes: &[Route]) -> Option<(&Route, &Route)> {
+    routes.iter().enumerate().find_map(|(i, a)| Some((a, routes[i + 1..].iter().find(|b| overlap(&a.dest, &b.dest))?)))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+
+    #[test]
+    fn local_follows_the_route() {
+        let r = [Route { rel: "DCIM".into(), dest: "E:/Photos".into() }, Route { rel: "Download".into(), dest: "D:/B/Download".into() }];
+        assert_eq!(local(&r, "DCIM/Camera/a.jpg"), Some(Path::new("E:/Photos").join("Camera").join("a.jpg")));
+        // Compared as text: `Path` equality ignores the trailing separator this must not have.
+        assert_eq!(local(&r, "DCIM").unwrap().as_os_str(), "E:/Photos");
+        assert_eq!(local(&r, "DCIMX/a.jpg"), None);
+    }
+
+    #[test]
+    fn clashes_are_equal_or_nested_folders() {
+        let clash = |a: &str, b: &str| first_clash(&[Route { rel: "A".into(), dest: a.into() }, Route { rel: "B".into(), dest: b.into() }]).is_some();
+        assert!(clash("E:/Photos", "E:/Photos") && clash("E:/Photos", "E:/Photos/Sub") && clash("E:/Photos/Sub", "E:/Photos"));
+        assert!(!clash("E:/Photos", "E:/Photos 2"));
+        assert_eq!(clash("E:/Photos", "e:/photos"), cfg!(windows));
+    }
 
     #[test]
     fn tick_and_toggle() {

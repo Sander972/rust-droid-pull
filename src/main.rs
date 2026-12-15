@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::paths;
+use rust_droid_pull::settings::{self, Mode, Settings};
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
 use rust_droid_pull::{tree, udev};
@@ -41,14 +42,6 @@ thread_local! {
 
 fn t() -> Theme {
     THEME.with(Cell::get)
-}
-
-/// The theme switch in the title bar; saved as line 4 of settings.txt.
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    System,
-    Light,
-    Dark,
 }
 
 /// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons and the theme switch.
@@ -114,9 +107,9 @@ struct RustDroidPull {
     stopping_adb: bool,
     /// The USB access command was copied from the panel.
     copied: bool,
-    /// Phone folders to sync, relative to /sdcard.
-    selection: Vec<String>,
-    pc_dir: Option<PathBuf>,
+    settings: Settings,
+    /// Why the last settings change was refused.
+    refused: Option<String>,
     /// The folder dialog could not open.
     pick_failed: bool,
     /// Listed phone folders (relative to /sdcard, `""` = /sdcard) → their subfolder names.
@@ -128,8 +121,6 @@ struct RustDroidPull {
     listing: bool,
     list_error: Option<String>,
     next: Option<Next>,
-    /// Weighted bytes per second measured by the last long enough sync.
-    rate: Option<f64>,
     status: Shared,
     page: Page,
     scan: SharedScan,
@@ -143,7 +134,6 @@ struct RustDroidPull {
     deletion: SharedDeletion,
     /// Whether the last frame showed a running sync; the poll keeps redrawing until a frame shows it finished.
     shown_running: bool,
-    mode: Mode,
     icon: Arc<gpui::Image>,
     /// Fixed-width font for the log and commands.
     mono: SharedString,
@@ -154,7 +144,7 @@ struct RustDroidPull {
     _appearance: Subscription,
 }
 
-/// Last folders, kept in settings.txt in the settings folder (%APPDATA%\RustDroidPull, on Linux ~/.config/RustDroidPull; line 1: phone folders relative to /sdcard, tab-separated; line 2: PC folder; line 3: measured sync rate; line 4: theme).
+/// settings.txt in the settings folder (%APPDATA%\RustDroidPull, on Linux ~/.config/RustDroidPull).
 fn settings_file() -> Option<PathBuf> {
     Some(paths::config_dir()?.join("settings.txt"))
 }
@@ -162,15 +152,7 @@ fn settings_file() -> Option<PathBuf> {
 impl RustDroidPull {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-        let mut lines = saved.lines();
-        let selection = tree::parse_selection(lines.next().unwrap_or_default());
-        let pc_dir = lines.next().filter(|l| !l.is_empty()).map(PathBuf::from);
-        let rate = lines.next().and_then(|l| l.parse::<f64>().ok());
-        let mode = match lines.next() {
-            Some("light") => Mode::Light,
-            Some("dark") => Mode::Dark,
-            _ => Mode::System,
-        };
+        let settings = Settings::parse(&saved, settings::defaults());
         // Redraw while a sync runs; the engine works on its own thread and only writes the shared status.
         let poll = cx.spawn(async move |this, cx| {
             // One more redraw after a sync or scan stops, so the end state shows.
@@ -205,21 +187,24 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, selection, pc_dir, pick_failed: false, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, pick_failed: false, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
         if let Some(f) = settings_file() {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
-            let pc = self.pc_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-            let rate = self.rate.map(|r| r.to_string()).unwrap_or_default();
-            let mode = match self.mode {
-                Mode::System => "system",
-                Mode::Light => "light",
-                Mode::Dark => "dark",
-            };
-            let _ = std::fs::write(f, format!("{}\n{pc}\n{rate}\n{mode}\n", tree::join_selection(&self.selection)));
+            let _ = std::fs::write(f, self.settings.to_text());
         }
+    }
+
+    /// Use and save changed settings, or keep the old ones and remember why the change was refused.
+    fn apply(&mut self, changed: Result<Settings, String>) -> bool {
+        self.refused = changed.as_ref().err().cloned();
+        if let Ok(settings) = changed {
+            self.settings = settings;
+            self.save();
+        }
+        self.refused.is_none()
     }
 
     /// Whether a sync, a storage scan or a deletion holds the phone.
@@ -274,10 +259,10 @@ impl RustDroidPull {
 
     fn estimate(&mut self, cx: &mut Context<Self>) {
         let Some(serial) = self.serial() else { return };
-        if self.selection.is_empty() {
+        if self.settings.selection.is_empty() {
             *self.status.lock().unwrap() = sync::Status::default();
         } else {
-            sync::start(sync::Job { serial, dirs: self.selection.clone(), pc_dir: self.pc_dir.clone(), dry_run: true }, self.status.clone());
+            sync::start(sync::Job { serial, dirs: self.settings.selection.clone(), pc_dir: Some(self.settings.root.clone()), dry_run: true }, self.status.clone());
         }
         cx.notify();
     }
@@ -528,9 +513,10 @@ impl RustDroidPull {
                 if let Ok(Some(mut paths)) = answer
                     && let Some(path) = paths.pop()
                 {
-                    this.pc_dir = Some(path);
-                    this.save();
-                    this.schedule_estimate();
+                    let changed = this.settings.changed(|s| s.root = path);
+                    if this.apply(changed) {
+                        this.schedule_estimate();
+                    }
                 }
                 cx.notify();
             });
@@ -582,9 +568,10 @@ impl RustDroidPull {
 
     /// Add the folder the chart shows to the sync selection.
     fn add_to_sync(&mut self, cx: &mut Context<Self>) {
-        storage::add_to_list(&mut self.selection, &self.zoom.join("/"));
-        self.save();
-        self.schedule_estimate();
+        let changed = self.settings.toggled(&self.zoom.join("/"));
+        if self.apply(changed) {
+            self.schedule_estimate();
+        }
         self.page = Page::Sync;
         cx.notify();
     }
@@ -595,7 +582,7 @@ impl RustDroidPull {
         let items = self.trash.clone();
         let size = items.iter().filter_map(|p| tree.find(p)).map(|n| n.size).sum();
         self.confirm = Some(Confirm { items: items.clone(), size, backup: None });
-        let (selection, pc_dir) = (self.selection.clone(), self.pc_dir.clone());
+        let (selection, pc_dir) = (self.settings.selection.clone(), Some(self.settings.root.clone()));
         cx.spawn(async move |this, cx| {
             let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &selection, pc_dir.as_deref()) }).await;
             let _ = this.update(cx, |this, cx| {
@@ -626,7 +613,6 @@ impl RustDroidPull {
         let backup = match &c.backup {
             None => div().text_color(rgb(t().muted)).child("Checking which files are already on the PC…"),
             Some(b) if b.missing == 0 => div().text_color(rgb(t().sync)).child(format!("All {} files are on the PC ✓", b.files)),
-            Some(_) if self.pc_dir.is_none() => div().text_color(rgb(t().warn)).child("No PC folder is chosen on the Sync page, so none of these files is known to be on the PC."),
             Some(b) => div()
                 .flex()
                 .flex_col()
@@ -934,10 +920,10 @@ impl RustDroidPull {
                     .gap_2()
                     .pb_2()
                     .child({
-                        let in_sync = storage::covered(&self.selection, &here);
+                        let in_sync = storage::covered(&self.settings.selection, &here);
                         accent(button("add-to-sync", if in_sync { "In sync selection" } else { "Add to sync" }, !at_root && !in_sync), t().sync, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let here = this.zoom.join("/");
-                            if !here.is_empty() && !storage::covered(&this.selection, &here) {
+                            if !here.is_empty() && !storage::covered(&this.settings.selection, &here) {
                                 this.add_to_sync(cx)
                             }
                         }))
@@ -960,17 +946,17 @@ impl RustDroidPull {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (Some(serial), Some(pc_dir)) = (self.serial(), self.pc_dir.clone()) else { return };
-        if self.selection.is_empty() {
+        let Some(serial) = self.serial() else { return };
+        if self.settings.selection.is_empty() {
             return;
         }
-        sync::start(sync::Job { serial, dirs: self.selection.clone(), pc_dir: Some(pc_dir), dry_run: false }, self.status.clone());
+        sync::start(sync::Job { serial, dirs: self.settings.selection.clone(), pc_dir: Some(self.settings.root.clone()), dry_run: false }, self.status.clone());
         cx.notify();
     }
 
     /// Sync now, or as soon as the phone is free: a running estimate is stopped first.
     fn request_sync(&mut self) {
-        if self.pc_dir.is_none() || self.selection.is_empty() || self.locked() {
+        if self.settings.selection.is_empty() || self.locked() {
             return;
         }
         sync::drop_estimate(&self.status);
@@ -980,7 +966,7 @@ impl RustDroidPull {
     /// The phone folder tree of the Sync page.
     fn folder_tree(&self, locked: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let rows = tree::rows(&self.children, &self.open).into_iter().enumerate().map(|(i, r)| {
-            let tick = tree::tick(&self.selection, &r.rel);
+            let tick = tree::tick(&self.settings.selection, &r.rel);
             let expandable = self.children.get(&r.rel).is_none_or(|c| !c.is_empty());
             let is_open = self.open.contains(&r.rel);
             // A drawn box, not ☑/☐ glyphs: Windows renders ☑ as a colour emoji that ignores the text colour, so ticked and covered looked the same.
@@ -1047,9 +1033,10 @@ impl RustDroidPull {
                         .when(!locked && tick != tree::Tick::Covered, |d| {
                             d.cursor_pointer().hover(|st| st.border_color(rgb(t().fg))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
-                                    tree::toggle(&mut this.selection, &tick_rel);
-                                    this.save();
-                                    this.schedule_estimate();
+                                    let changed = this.settings.toggled(&tick_rel);
+                                    if this.apply(changed) {
+                                        this.schedule_estimate();
+                                    }
                                     cx.notify();
                                 }
                             }))
@@ -1180,7 +1167,7 @@ fn divider() -> gpui::Div {
     div().flex_none().h(px(1.)).bg(rgb(t().line))
 }
 
-fn field(text: String, placeholder: bool) -> gpui::Div {
+fn field(text: String) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
@@ -1190,7 +1177,7 @@ fn field(text: String, placeholder: bool) -> gpui::Div {
         .border_1()
         .border_color(rgb(t().line))
         .bg(rgb(t().bg))
-        .text_color(rgb(if placeholder { t().muted } else { t().fg }))
+        .text_color(rgb(t().fg))
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis_start()
@@ -1273,7 +1260,7 @@ fn stat(name: &'static str, value: String) -> gpui::Div {
 
 impl Render for RustDroidPull {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = match self.mode {
+        let dark = match self.settings.mode {
             Mode::Dark => true,
             Mode::Light => false,
             Mode::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
@@ -1285,7 +1272,7 @@ impl Render for RustDroidPull {
             self.link = Link::Searching; // a failed sync may mean the phone went away or got claimed: let the watcher look again
         }
         if self.shown_running && !running && s.phase == Phase::Done && !s.dry_run && s.rate.is_some() {
-            self.rate = s.rate;
+            self.settings.rate = s.rate;
             self.save();
         }
         self.shown_running = running;
@@ -1301,7 +1288,7 @@ impl Render for RustDroidPull {
         let copying = running && !s.dry_run;
         let locked = self.locked();
         // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
-        let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && self.pc_dir.is_some() && !self.selection.is_empty();
+        let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && !self.settings.selection.is_empty();
         let (badge_text, badge_color, badge_action) = self.badge();
         let activity = self.activity(&s);
         let storage_page = (self.page == Page::Storage).then(|| self.storage_page(can_use_phone, cx));
@@ -1345,7 +1332,7 @@ impl Render for RustDroidPull {
             .when(badge_action.is_none(), |d| drag_area(d, &self.title_press))
             .when_some(badge_action, |d, action| d.border_color(rgb(badge_color)).cursor_pointer().hover(|st| st.bg(rgb(t().surface))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
         let theme_button = |id: &'static str, glyph: &'static str, svg: gpui::Svg, name: &'static str, mode: Mode| {
-            let on = self.mode == mode;
+            let on = self.settings.mode == mode;
             div()
                 .id(id)
                 .role(Role::RadioButton)
@@ -1366,7 +1353,7 @@ impl Render for RustDroidPull {
                 // An SVG does not inherit the text colour, so it follows the button's hover through the group.
                 .when(LINUX, |d| d.group(id).child(svg.size(px(14.)).text_color(rgb(if on { t().fg } else { t().muted })).group_hover(id, |st| st.text_color(rgb(t().fg)))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mode = mode;
+                    this.settings.mode = mode;
                     this.save();
                     cx.notify();
                 }))
@@ -1456,10 +1443,10 @@ impl Render for RustDroidPull {
         }));
 
         let progress = s.progress().clamp(0.0, 1.0);
-        let pc_text = self.pc_dir.as_ref().map(|p| p.display().to_string());
+        let pc_text = self.settings.root.display().to_string();
         let folder_tree = if self.blocked() { self.usb_access_panel(cx).into_any_element() } else { self.folder_tree(locked, cx).into_any_element() };
-        let n = self.selection.len();
-        let example = paths::show(self.selection.first().map_or("DCIM/Camera", |r| r));
+        let n = self.settings.selection.len();
+        let example = paths::show(self.settings.selection.first().map_or("DCIM/Camera", |r| r));
         let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
         let dialog = self.confirm_dialog(cx);
 
@@ -1501,11 +1488,12 @@ impl Render for RustDroidPull {
                             .child(folder_tree)
                             .when(!self.blocked(), |d| d.child(label_text(tree_hint)))
                             .child(heading("PC folder", t().sync).pt_2())
-                            .child(div().flex().gap_2().child(field(pc_text.clone().unwrap_or_else(|| "Choose where the files go".into()), pc_text.is_none())).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .child(div().flex().gap_2().child(field(pc_text)).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
                                     this.choose_pc_dir(cx)
                                 }
                             }))))
+                            .when_some(self.refused.clone(), |d, why| d.child(div().text_sm().text_color(rgb(t().warn)).child(why)))
                             // Without a portal Linux has no folder dialog, and the button would seem dead.
                             .when(self.pick_failed, |d| d.child(div().text_sm().text_color(rgb(t().bad)).child(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." })))
                             .child(
@@ -1564,7 +1552,7 @@ impl Render for RustDroidPull {
                                     .child(stat("ETA", match (s.eta(), s.phase) {
                                         (Some(eta), _) => dur(eta),
                                         (None, Phase::Done) => "done".into(),
-                                        (None, Phase::Estimated) => format!("~{}", dur(sync::estimate(s.total_bytes, s.total_files, self.rate.unwrap_or(sync::DEFAULT_RATE)))),
+                                        (None, Phase::Estimated) => format!("~{}", dur(sync::estimate(s.total_bytes, s.total_files, self.settings.rate.unwrap_or(sync::DEFAULT_RATE)))),
                                         _ => "–".into(),
                                     })),
                             )

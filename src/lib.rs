@@ -2,6 +2,7 @@
 
 pub mod adb;
 pub mod paths;
+pub mod settings;
 pub mod storage;
 
 pub mod sync;
