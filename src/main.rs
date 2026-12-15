@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! RustDroidPull window: pick a phone, a phone folder and a PC folder, then copy new/changed files to the PC with progress, speed, ETA and retry.
 
+#[allow(dead_code)]
+#[macro_use]
+mod theme;
+
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -10,50 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
+use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowBackgroundAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgba, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::paths;
 use rust_droid_pull::settings::{self, Mode, Settings};
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
 use rust_droid_pull::{tree, udev};
-
-/// Colours of one theme. Roles: `sync` (green) for copying to the PC, `storage` (blue) for the Storage page, `bad` (red) for deleting and errors.
-#[derive(Clone, Copy)]
-struct Theme {
-    bg: u32,
-    surface: u32,
-    line: u32,
-    fg: u32,
-    muted: u32,
-    sync: u32,
-    storage: u32,
-    bad: u32,
-    warn: u32,
-}
-
-const DARK: Theme = Theme { bg: 0x15171a, surface: 0x1e2125, line: 0x2e3237, fg: 0xe8eaed, muted: 0x9aa0a6, sync: 0x4caf7a, storage: 0x5b9cf5, bad: 0xf97066, warn: 0xf5b942 };
-const LIGHT: Theme = Theme { bg: 0xffffff, surface: 0xf3f4f6, line: 0xdde1e6, fg: 0x1f2328, muted: 0x5f6873, sync: 0x1f8a4c, storage: 0x0b6bd6, bad: 0xcf2f2f, warn: 0x9a6700 };
-
-thread_local! {
-    /// The theme of the frame being drawn, set at the top of `render`; the UI runs on one thread.
-    static THEME: Cell<Theme> = const { Cell::new(DARK) };
-}
-
-fn t() -> Theme {
-    THEME.with(Cell::get)
-}
+use theme::{LINUX, accent, button, divider, label, label_text, section, t};
 
 /// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons and the theme switch.
 const ICONS: &str = "Segoe Fluent Icons";
-/// GPUI ignores `window_control_area` on Linux and the Windows icon font is missing there, so the title bar handles its own clicks and draws SVG icons.
-const LINUX: bool = cfg!(target_os = "linux");
-/// The icons for Linux, where neither the Windows icon font nor an emoji font can be counted on.
-macro_rules! svg_icon {
-    ($name:literal) => {
-        gpui::svg().data(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice())
-    };
-}
 const CHART: f32 = 440.;
 /// Radius of the centre disc, then the width of each ring.
 const R0: f32 = 64.;
@@ -153,6 +124,7 @@ impl RustDroidPull {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let settings = Settings::parse(&saved, settings::defaults());
+        window.set_background_appearance(background(&settings));
         // Redraw while a sync runs; the engine works on its own thread and only writes the shared status.
         let poll = cx.spawn(async move |this, cx| {
             // One more redraw after a sync or scan stops, so the end state shows.
@@ -369,16 +341,16 @@ impl RustDroidPull {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(t().warn))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(t().warn)).child("Linux is blocking access to your phone"))
+            .border_color(rgba(t().warn))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgba(t().warn)).child("Linux is blocking access to your phone"))
             .child("Your phone is plugged in, but Linux only lets the administrator talk to USB devices directly. RustDroidPull needs that access to copy files.")
             .child("Run this once in a terminal (it asks for your password):")
-            .child(div().p_3().rounded_md().bg(rgb(t().surface)).text_sm().font_family(self.mono.clone()).child(udev::INSTALL))
+            .child(div().p_3().rounded_md().bg(rgba(t().hover)).text_sm().font_family(self.mono.clone()).child(udev::INSTALL))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(accent(button("copy-command", if self.copied { "Copied ✓" } else { "Copy command" }, true), t().sync, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .child(accent(button("copy-command", if self.copied { "Copied ✓" } else { "Copy command" }, true), t().accent, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(udev::INSTALL.into()));
                         this.copied = true;
                         cx.notify();
@@ -414,19 +386,19 @@ impl RustDroidPull {
     fn badge(&self) -> (String, u32, Option<BadgeAction>) {
         let name = || self.phones.get(self.phone).map(|p| p.label.clone()).unwrap_or_default();
         if self.stopping_adb {
-            return ("Stopping the adb server…".into(), t().muted, None);
+            return ("Stopping the adb server…".into(), t().ink3, None);
         }
         if self.check.is_some() && !self.blocked() {
             return if self.prompted.load(Ordering::Relaxed) {
                 // Clicking re-sends the key, which shows the dialog again if it was dismissed.
                 ("Tap Allow on the phone's USB debugging prompt".into(), t().warn, Some(Self::check_connection))
             } else {
-                ("Connecting…".into(), t().muted, None)
+                ("Connecting…".into(), t().ink3, None)
             };
         }
         match &self.link {
-            Link::Searching => ("Looking for phones…".into(), t().muted, None),
-            Link::NoPhone => ("No phone detected".into(), t().muted, None),
+            Link::Searching => ("Looking for phones…".into(), t().ink3, None),
+            Link::NoPhone => ("No phone detected".into(), t().ink3, None),
             Link::InUse => ("adb server is using the phone · click to stop it".into(), t().bad, Some(Self::stop_adb_server)),
             Link::NoPermission => {
                 let show_panel: BadgeAction = |this, cx| {
@@ -435,7 +407,7 @@ impl RustDroidPull {
                 };
                 ("Linux is blocking USB access".into(), t().warn, Some(show_panel))
             }
-            Link::Connected => (format!("Connected · {}", name()), t().sync, None),
+            Link::Connected => (format!("Connected · {}", name()), t().accent_text, None),
             Link::Error(_) => ("Connection error · click to retry".into(), t().bad, Some(Self::check_connection)),
         }
     }
@@ -450,22 +422,22 @@ impl RustDroidPull {
         let scan = self.scan.lock().unwrap();
         if scan.running {
             let text = if scan.tree.is_none() { "Measuring the phone…".into() } else { format!("Measuring folders · {} done", scan.folders) };
-            return Some((text, None, t().storage));
+            return Some((text, None, t().accent_text));
         }
         drop(scan);
         if s.running {
             return Some(if s.phase == Phase::Copying {
                 let left = s.eta().map_or_else(|| " · estimating time".into(), |e| format!(" · {} left", dur(e)));
-                (format!("Copying {} / {} files{left}", s.done_files, s.total_files), Some(s.progress()), t().sync)
+                (format!("Copying {} / {} files{left}", s.done_files, s.total_files), Some(s.progress()), t().accent_text)
             } else {
-                (if s.message.is_empty() { "Connecting…".into() } else { s.message.clone() }, None, t().sync)
+                (if s.message.is_empty() { "Connecting…".into() } else { s.message.clone() }, None, t().accent_text)
             });
         }
         if self.listing {
-            return Some(("Loading folders…".into(), None, t().sync));
+            return Some(("Loading folders…".into(), None, t().accent_text));
         }
         if self.stopping_adb || (self.check.is_some() && !self.blocked()) {
-            return Some((if self.stopping_adb { "Stopping the adb server…" } else { "Connecting…" }.into(), None, t().muted));
+            return Some((if self.stopping_adb { "Stopping the adb server…" } else { "Connecting…" }.into(), None, t().ink3));
         }
         None
     }
@@ -611,13 +583,13 @@ impl RustDroidPull {
         let c = self.confirm.as_ref()?;
         let n = c.items.len();
         let backup = match &c.backup {
-            None => div().text_color(rgb(t().muted)).child("Checking which files are already on the PC…"),
-            Some(b) if b.missing == 0 => div().text_color(rgb(t().sync)).child(format!("All {} files are on the PC ✓", b.files)),
+            None => div().text_color(rgba(t().ink3)).child("Checking which files are already on the PC…"),
+            Some(b) if b.missing == 0 => div().text_color(rgba(t().accent_text)).child(format!("All {} files are on the PC ✓", b.files)),
             Some(b) => div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .text_color(rgb(t().warn))
+                .text_color(rgba(t().warn))
                 .child(format!("{} of {} files ({}) are only on the phone, not in the PC folder of the Sync page:", b.missing, b.files, human(b.missing_bytes)))
                 .children(b.examples.iter().map(|e| div().pl_3().text_sm().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(e.clone())))
                 .when(b.missing > b.examples.len() as u64, |d| d.child(div().pl_3().text_sm().child("…"))),
@@ -630,15 +602,15 @@ impl RustDroidPull {
                     .id("confirm")
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(t().line))
-                    .bg(rgb(t().surface))
+                    .border_color(rgba(t().line))
+                    .bg(rgba(t().panel))
                     .shadow_lg()
                     .role(Role::AlertDialog)
                     .w(px(520.))
                     .gap_3()
                     .p_6()
                     .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("Delete {n} item{} ({}) from the phone?", if n == 1 { "" } else { "s" }, human(c.size))))
-                    .child(div().text_sm().text_color(rgb(t().muted)).child("They are removed for good: deleting over USB skips the phone's recycle bin."))
+                    .child(div().text_sm().text_color(rgba(t().ink3)).child("They are removed for good: deleting over USB skips the phone's recycle bin."))
                     .child(backup)
                     .child(
                         div()
@@ -676,9 +648,9 @@ impl RustDroidPull {
                 .px_2()
                 .py_1()
                 .border_b_1()
-                .border_color(rgb(t().line))
-                .child(div().flex_1().min_w_0().flex().flex_col().child(div().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(rel.clone())).when_some(reason, |d, r| d.child(div().text_xs().text_color(rgb(t().bad)).child(r))))
-                .child(div().flex_none().text_sm().text_color(rgb(t().muted)).child(tree.find(rel).map(|n| human(n.size)).unwrap_or_default()))
+                .border_color(rgba(t().line))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(rel.clone())).when_some(reason, |d, r| d.child(div().text_xs().text_color(rgba(t().bad)).child(r))))
+                .child(div().flex_none().text_sm().text_color(rgba(t().ink3)).child(tree.find(rel).map(|n| human(n.size)).unwrap_or_default()))
                 .child(
                     div()
                         .id(("unqueue", i))
@@ -687,9 +659,9 @@ impl RustDroidPull {
                         .flex_none()
                         .px_2()
                         .rounded_md()
-                        .text_color(rgb(t().muted))
+                        .text_color(rgba(t().ink3))
                         .when(!del.running, |d| {
-                            d.cursor_pointer().hover(|st| st.text_color(rgb(t().fg)).bg(rgb(t().surface))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            d.cursor_pointer().hover(|st| st.text_color(rgba(t().ink)).bg(rgba(t().hover))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.deletion.lock().unwrap().running && i < this.trash.len() {
                                     this.trash.remove(i);
                                     cx.notify();
@@ -700,13 +672,13 @@ impl RustDroidPull {
                 )
         });
         let summary = if del.running {
-            Some(div().text_sm().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("Deleting {} of {}: {}", del.done + 1, del.total, del.current)))
+            Some(div().text_sm().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("Deleting {} of {}: {}", del.done + 1, del.total, del.current)))
         } else if let Some(e) = &del.error {
-            Some(div().text_sm().text_color(rgb(t().bad)).child(format!("Deleting stopped: {e}")))
+            Some(div().text_sm().text_color(rgba(t().bad)).child(format!("Deleting stopped: {e}")))
         } else if del.total > 0 {
             let deleted = del.done - del.failed.len().min(del.done);
             let text = if del.stopped { format!("Stopped: {deleted} of {} items deleted.", del.total) } else { format!("{deleted} of {} items deleted.", del.total) };
-            Some(div().text_sm().text_color(rgb(if del.failed.is_empty() { t().muted } else { t().bad })).child(text))
+            Some(div().text_sm().text_color(rgba(if del.failed.is_empty() { t().ink3 } else { t().bad })).child(text))
         } else {
             None
         };
@@ -733,7 +705,7 @@ impl RustDroidPull {
             section()
                 .pt_4()
                 .border_t_1()
-                .border_color(rgb(t().line))
+                .border_color(rgba(t().line))
                 .child(div().flex().items_center().gap_3().child(heading(format!("Delete list · {} item{}", self.trash.len(), if self.trash.len() == 1 { "" } else { "s" }), t().bad).flex_1()).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(human(total))))
                 .child(div().id("trash-list").flex().flex_col().max_h(px(220.)).overflow_y_scroll().children(rows))
                 .children(summary)
@@ -749,17 +721,17 @@ impl RustDroidPull {
                 cx.notify();
             }))
         } else {
-            accent(button("scan", if scan.tree.is_some() { "Rescan" } else { "Scan phone" }, can_use_phone), t().storage, scan.tree.is_none()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_phone(cx)))
+            accent(button("scan", if scan.tree.is_some() { "Rescan" } else { "Scan phone" }, can_use_phone), t().accent_text, scan.tree.is_none()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_phone(cx)))
         };
         let status = match (&scan.error, scan.running) {
-            (Some(e), _) => Some(div().text_sm().text_color(rgb(t().bad)).child(e.clone())),
-            (None, true) if scan.tree.is_none() => Some(div().text_sm().text_color(rgb(t().muted)).child("Measuring the phone…")),
-            (None, true) => Some(div().text_sm().text_color(rgb(t().muted)).child(format!("Quick estimate shown · measuring every folder for exact sizes: {} folders so far", scan.folders))),
-            (None, false) if scan.stopped => Some(div().text_sm().text_color(rgb(t().muted)).child("Stopped: sizes are the quick estimate and files are not listed. Rescan for exact sizes.")),
+            (Some(e), _) => Some(div().text_sm().text_color(rgba(t().bad)).child(e.clone())),
+            (None, true) if scan.tree.is_none() => Some(div().text_sm().text_color(rgba(t().ink3)).child("Measuring the phone…")),
+            (None, true) => Some(div().text_sm().text_color(rgba(t().ink3)).child(format!("Quick estimate shown · measuring every folder for exact sizes: {} folders so far", scan.folders))),
+            (None, false) if scan.stopped => Some(div().text_sm().text_color(rgba(t().ink3)).child("Stopped: sizes are the quick estimate and files are not listed. Rescan for exact sizes.")),
             (None, false) => None,
         };
         let Some(tree) = scan.tree.clone() else {
-            return section().items_start().gap_3().child(heading("Storage", t().storage)).child(div().child("See which folders and files take space on the phone, then pick one to sync.")).children(status).child(scan_button);
+            return section().items_start().gap_3().child(heading("Storage", t().accent_text)).child(div().child("See which folders and files take space on the phone, then pick one to sync.")).children(status).child(scan_button);
         };
         let mut zoom = std::mem::take(&mut self.zoom);
         let node = shown(&tree, &mut zoom);
@@ -800,7 +772,7 @@ impl RustDroidPull {
                 if let Some(a) = free_from
                     && let Some(p) = ring_path(c, R0, R0 + RING * RINGS as f32, a, TAU)
                 {
-                    window.paint_path(p, rgb(t().surface));
+                    window.paint_path(p, rgba(t().hover));
                 }
                 if system > 0
                     && let Some(p) = ring_path(c, R0 + 1., R0 + RING - 1., system_arc.0 + 0.004, system_arc.1 - 0.004)
@@ -819,7 +791,7 @@ impl RustDroidPull {
                     }
                 }
                 if let Some(p) = ring_path(c, 0., R0 - 4., 0., TAU) {
-                    window.paint_path(p, rgb(t().bg));
+                    window.paint_path(p, rgba(t().panel));
                 }
             },
         )
@@ -844,7 +816,7 @@ impl RustDroidPull {
                     .items_center()
                     .justify_center()
                     .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child(human(node.size)))
-                    .child(div().max_w(px(2. * R0 - 16.)).text_xs().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(node.name.clone())),
+                    .child(div().max_w(px(2. * R0 - 16.)).text_xs().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(node.name.clone())),
             );
 
         let crumbs = div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_1().children(std::iter::once(tree.name.clone()).chain(zoom.iter().cloned()).enumerate().map(|(i, name)| {
@@ -852,8 +824,8 @@ impl RustDroidPull {
             div()
                 .id(("crumb", i))
                 .role(Role::Link)
-                .text_color(rgb(if last { t().fg } else { t().muted }))
-                .when(!last, |d| d.cursor_pointer().hover(|st| st.text_color(rgb(t().fg))))
+                .text_color(rgba(if last { t().ink } else { t().ink3 }))
+                .when(!last, |d| d.cursor_pointer().hover(|st| st.text_color(rgba(t().ink))))
                 .child(if i == 0 { name } else { format!("/  {name}") })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.zoom.truncate(i);
@@ -876,14 +848,14 @@ impl RustDroidPull {
                 .py_1()
                 .rounded_md()
                 .when(c.is_dir, |d| {
-                    d.role(Role::Button).cursor_pointer().hover(|st| st.bg(rgb(t().surface))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    d.role(Role::Button).cursor_pointer().hover(|st| st.bg(rgba(t().hover))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.zoom.push(name.clone());
                         cx.notify();
                     }))
                 })
                 .child(div().flex_none().size(px(10.)).rounded_full().bg(slice_color(i, 0)))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(c.name.clone()))
-                .child(div().flex_none().text_sm().text_color(rgb(t().muted)).child(human(c.size)))
+                .child(div().flex_none().text_sm().text_color(rgba(t().ink3)).child(human(c.size)))
                 .when(scan.exact, |d| {
                     d.child(
                         div()
@@ -895,8 +867,8 @@ impl RustDroidPull {
                             .flex()
                             .justify_center()
                             .rounded_md()
-                            .text_color(rgb(if queued { t().bad } else { t().muted }))
-                            .when(!queued, |d| d.cursor_pointer().hover(|st| st.text_color(rgb(t().fg)).bg(rgb(t().surface))))
+                            .text_color(rgba(if queued { t().bad } else { t().ink3 }))
+                            .when(!queued, |d| d.cursor_pointer().hover(|st| st.text_color(rgba(t().ink)).bg(rgba(t().hover))))
                             .child(if queued { "✓" } else { "+" })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation(); // do not also open the folder
@@ -907,7 +879,7 @@ impl RustDroidPull {
                 })
         });
         let rest = &node.children[node.children.len().min(SHOWN)..];
-        let line = |name: String, size: u64| div().flex().gap_2().px_2().text_sm().text_color(rgb(t().muted)).child(div().flex_1().child(name)).child(human(size));
+        let line = |name: String, size: u64| div().flex().gap_2().px_2().text_sm().text_color(rgba(t().ink3)).child(div().flex_1().child(name)).child(human(size));
         let panel = section()
             .flex_1()
             .min_w_0()
@@ -921,7 +893,7 @@ impl RustDroidPull {
                     .pb_2()
                     .child({
                         let in_sync = storage::covered(&self.settings.selection, &here);
-                        accent(button("add-to-sync", if in_sync { "In sync selection" } else { "Add to sync" }, !at_root && !in_sync), t().sync, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        accent(button("add-to-sync", if in_sync { "In sync selection" } else { "Add to sync" }, !at_root && !in_sync), t().accent_text, false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let here = this.zoom.join("/");
                             if !here.is_empty() && !storage::covered(&this.settings.selection, &here) {
                                 this.add_to_sync(cx)
@@ -939,7 +911,7 @@ impl RustDroidPull {
             )
             .child(div().id("items").flex().flex_col().max_h(px(360.)).overflow_y_scroll().children(rows))
             .when(!rest.is_empty(), |d| d.child(line(format!("{} more items", rest.len()), rest.iter().map(|c| c.size).sum())))
-            .when(at_root && scan.disk.is_some(), |d| d.child(div().mt_2().border_t_1().border_color(rgb(t().line))).child(line("System and apps".into(), system)).child(line("Free space".into(), free)));
+            .when(at_root && scan.disk.is_some(), |d| d.child(div().mt_2().border_t_1().border_color(rgba(t().line))).child(line("System and apps".into(), system)).child(line("Free space".into(), free)));
 
         let delete_card = self.delete_card(&tree, can_use_phone, cx);
         div().flex().flex_col().gap_4().child(div().flex().items_center().gap_4().child(crumbs).child(scan_button)).children(status).child(div().flex().items_start().gap_6().child(chart).child(panel)).children(delete_card)
@@ -983,13 +955,13 @@ impl RustDroidPull {
                 .pr_2()
                 .py(px(2.))
                 .pl(px(8. + r.depth as f32 * 16.))
-                .child(div().id(("arrow", i)).flex_none().w(px(18.)).text_color(rgb(t().muted)).when(expandable, |d| {
+                .child(div().id(("arrow", i)).flex_none().w(px(18.)).text_color(rgba(t().ink3)).when(expandable, |d| {
                     d.role(Role::Button)
                         .aria_label(SharedString::from(format!("{} {}", if is_open { "Collapse" } else { "Expand" }, r.name)))
                         .aria_expanded(is_open)
                         .child(if is_open { "▾" } else { "▸" })
                         .when(!locked, |d| {
-                            d.cursor_pointer().hover(|st| st.text_color(rgb(t().fg))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            d.cursor_pointer().hover(|st| st.text_color(rgba(t().ink))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if this.locked() {
                                     return;
                                 }
@@ -1023,15 +995,15 @@ impl RustDroidPull {
                         .justify_center()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if tick == tree::Tick::Off { t().muted } else { t().sync }))
-                        .when(filled, |d| d.bg(rgb(t().sync)))
+                        .border_color(rgba(if tick == tree::Tick::Off { t().ink3 } else { t().accent_text }))
+                        .when(filled, |d| d.bg(rgba(t().accent_text)))
                         .when(tick == tree::Tick::Covered, |d| d.opacity(0.4))
                         .text_xs()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(if filled { 0xffffff } else { t().sync }))
+                        .text_color(rgba(if filled { 0xffffffff } else { t().accent_text }))
                         .child(mark)
                         .when(!locked && tick != tree::Tick::Covered, |d| {
-                            d.cursor_pointer().hover(|st| st.border_color(rgb(t().fg))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            d.cursor_pointer().hover(|st| st.border_color(rgba(t().ink))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
                                     let changed = this.settings.toggled(&tick_rel);
                                     if this.apply(changed) {
@@ -1042,7 +1014,7 @@ impl RustDroidPull {
                             }))
                         }),
                 )
-                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(LINUX, |d| d.flex().items_center().gap_2().child(svg_icon!("folder").flex_none().size(px(15.)).text_color(rgb(t().warn))).child(r.name.clone())).when(!LINUX, |d| d.child(format!("📁  {}", r.name))))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(LINUX, |d| d.flex().items_center().gap_2().child(icon!("folder").flex_none().size(px(15.)).text_color(rgba(t().warn))).child(r.name.clone())).when(!LINUX, |d| d.child(format!("📁  {}", r.name))))
         });
         div()
             .id("folder-tree")
@@ -1055,10 +1027,10 @@ impl RustDroidPull {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(t().line))
-            .bg(rgb(t().bg))
-            .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgb(t().muted)).child(if self.link == Link::Connected { "Loading…" } else { "Connect the phone to see its folders." })))
-            .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgb(t().bad)).child(e)))
+            .border_color(rgba(t().line))
+            .bg(rgba(t().panel))
+            .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgba(t().ink3)).child(if self.link == Link::Connected { "Loading…" } else { "Connect the phone to see its folders." })))
+            .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgba(t().bad)).child(e)))
             .children(rows)
     }
 }
@@ -1071,6 +1043,10 @@ fn mono_font(cx: &App) -> SharedString {
     let installed = cx.text_system().all_font_names();
     let common = ["DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Ubuntu Mono", "Ubuntu Sans Mono", "Adwaita Mono", "Source Code Pro", "Hack", "FreeMono"];
     common.into_iter().find(|f| installed.iter().any(|i| i == f)).unwrap_or("monospace").into()
+}
+
+fn background(settings: &Settings) -> WindowBackgroundAppearance {
+    if settings.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
 }
 
 /// Make a title bar part move the window when dragged and toggle maximize on double-click: Windows does it by itself for a `Drag` area, on Linux the app has to.
@@ -1120,51 +1096,9 @@ fn resize_handle(edge: ResizeEdge) -> impl IntoElement {
     }
 }
 
-/// A neutral (outline) button; `accent` gives it the colour of what it does.
-fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool) -> gpui::Stateful<gpui::Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex_none()
-        .px_3()
-        .py_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(t().line))
-        .text_color(rgb(t().fg))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.75)))
-        .when(!enabled, |d| d.opacity(0.45))
-        .child(label)
-}
-
-/// Colour a button by its role (`t().sync`, `t().storage`, `t().bad`): filled for the main action of a section, outlined for the others.
-fn accent(b: gpui::Stateful<gpui::Div>, color: u32, filled: bool) -> gpui::Stateful<gpui::Div> {
-    let b = b.border_color(rgb(color)).font_weight(gpui::FontWeight::SEMIBOLD);
-    if filled { b.bg(rgb(color)).text_color(rgb(0xffffff)) } else { b.text_color(rgb(color)) }
-}
-
 /// A section title with a bar in the colour of its function.
 fn heading(text: impl Into<SharedString>, color: u32) -> gpui::Div {
-    div().flex().items_center().gap_2().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(div().w(px(3.)).h(px(14.)).rounded_full().bg(rgb(color))).child(text.into())
-}
-
-fn label_text(text: String) -> gpui::Div {
-    div().text_sm().text_color(rgb(t().muted)).child(text)
-}
-
-fn label(text: &'static str) -> gpui::Div {
-    div().text_sm().text_color(rgb(t().muted)).child(text)
-}
-
-/// A flat section: no box, just a column; sections are told apart by headings and dividers.
-fn section() -> gpui::Div {
-    div().flex().flex_col().gap_2()
-}
-
-fn divider() -> gpui::Div {
-    div().flex_none().h(px(1.)).bg(rgb(t().line))
+    div().flex().items_center().gap_2().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(div().w(px(3.)).h(px(14.)).rounded_full().bg(rgba(color))).child(text.into())
 }
 
 fn field(text: String) -> gpui::Div {
@@ -1175,9 +1109,9 @@ fn field(text: String) -> gpui::Div {
         .py_1p5()
         .rounded_md()
         .border_1()
-        .border_color(rgb(t().line))
-        .bg(rgb(t().bg))
-        .text_color(rgb(t().fg))
+        .border_color(rgba(t().line))
+        .bg(rgba(t().panel))
+        .text_color(rgba(t().ink))
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis_start()
@@ -1265,7 +1199,7 @@ impl Render for RustDroidPull {
             Mode::Light => false,
             Mode::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
         };
-        THEME.with(|c| c.set(if dark { DARK } else { LIGHT }));
+        theme::set(dark, self.settings.accent);
         let s = self.status.lock().unwrap().clone();
         let running = s.running;
         if self.shown_running && !running && s.phase == Phase::Error && !s.dry_run {
@@ -1302,8 +1236,8 @@ impl Render for RustDroidPull {
                 .py_1()
                 .rounded_md()
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(t().surface)).text_color(rgb(color)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgb(t().muted)).hover(|st| st.text_color(rgb(t().fg))))
+                .when(on, |d| d.bg(rgba(t().hover)).text_color(rgba(color)).font_weight(gpui::FontWeight::SEMIBOLD))
+                .when(!on, |d| d.text_color(rgba(t().ink3)).hover(|st| st.text_color(rgba(t().ink))))
                 .child(text)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.page = page;
@@ -1327,10 +1261,10 @@ impl Render for RustDroidPull {
             .border_1()
             .border_color(gpui::transparent_black())
             .text_sm()
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(badge_color)))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgba(badge_color)))
             .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(badge_text))
             .when(badge_action.is_none(), |d| drag_area(d, &self.title_press))
-            .when_some(badge_action, |d, action| d.border_color(rgb(badge_color)).cursor_pointer().hover(|st| st.bg(rgb(t().surface))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
+            .when_some(badge_action, |d, action| d.border_color(rgba(badge_color)).cursor_pointer().hover(|st| st.bg(rgba(t().hover))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
         let theme_button = |id: &'static str, glyph: &'static str, svg: gpui::Svg, name: &'static str, mode: Mode| {
             let on = self.settings.mode == mode;
             div()
@@ -1347,11 +1281,11 @@ impl Render for RustDroidPull {
                 .font_family(ICONS)
                 .text_xs()
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(t().surface)).text_color(rgb(t().fg)))
-                .when(!on, |d| d.text_color(rgb(t().muted)).hover(|st| st.text_color(rgb(t().fg))))
+                .when(on, |d| d.bg(rgba(t().hover)).text_color(rgba(t().ink)))
+                .when(!on, |d| d.text_color(rgba(t().ink3)).hover(|st| st.text_color(rgba(t().ink))))
                 .when(!LINUX, |d| d.child(glyph))
                 // An SVG does not inherit the text colour, so it follows the button's hover through the group.
-                .when(LINUX, |d| d.group(id).child(svg.size(px(14.)).text_color(rgb(if on { t().fg } else { t().muted })).group_hover(id, |st| st.text_color(rgb(t().fg)))))
+                .when(LINUX, |d| d.group(id).child(svg.size(px(14.)).text_color(rgba(if on { t().ink } else { t().ink3 })).group_hover(id, |st| st.text_color(rgba(t().ink)))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.settings.mode = mode;
                     this.save();
@@ -1369,10 +1303,10 @@ impl Render for RustDroidPull {
                 .font_family(ICONS)
                 .text_size(px(10.))
                 .window_control_area(area)
-                .hover(move |st| if area == WindowControlArea::Close { st.bg(rgb(hover)).text_color(rgb(0xffffff)) } else { st.bg(rgb(hover)) })
+                .hover(move |st| if area == WindowControlArea::Close { st.bg(rgba(hover)).text_color(rgba(0xffffffff)) } else { st.bg(rgba(hover)) })
                 .when(!LINUX, |d| d.child(glyph))
                 .when(LINUX, |d| {
-                    d.group(id).child(svg.size(px(14.)).text_color(rgb(t().fg)).group_hover(id, move |st| if area == WindowControlArea::Close { st.text_color(rgb(0xffffff)) } else { st })).on_click(move |_: &ClickEvent, window, _| match area {
+                    d.group(id).child(svg.size(px(14.)).text_color(rgba(t().ink)).group_hover(id, move |st| if area == WindowControlArea::Close { st.text_color(rgba(0xffffffff)) } else { st })).on_click(move |_: &ClickEvent, window, _| match area {
                         WindowControlArea::Min => window.minimize_window(),
                         WindowControlArea::Max => window.zoom_window(),
                         _ => window.remove_window(),
@@ -1391,15 +1325,15 @@ impl Render for RustDroidPull {
             .flex()
             .items_center()
             .border_b_1()
-            .border_color(rgb(t().line))
+            .border_color(rgba(t().line))
             .child(
                 div()
                     .flex_1()
                     .h_full()
                     .flex()
                     .items_center()
-                    .child(drag_area(div().h_full().flex().items_center().gap_2().pl_3().pr_4(), &self.title_press).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("RustDroidPull")).child(div().text_xs().text_color(rgb(t().muted)).child(concat!("v", env!("CARGO_PKG_VERSION")))))
-                    .child(div().flex().gap_1().child(tab("tab-sync", "Sync", Page::Sync, t().sync)).child(tab("tab-storage", "Storage", Page::Storage, t().storage)))
+                    .child(drag_area(div().h_full().flex().items_center().gap_2().pl_3().pr_4(), &self.title_press).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_family(theme::DISPLAY).font_weight(gpui::FontWeight::MEDIUM).text_size(px(12.)).child("RustDroidPull")).child(div().text_xs().text_color(rgba(t().ink3)).child(concat!("v", env!("CARGO_PKG_VERSION")))))
+                    .child(div().flex().gap_1().child(tab("tab-sync", "Sync", Page::Sync, t().accent_text)).child(tab("tab-storage", "Storage", Page::Storage, t().accent_text)))
                     .child(drag()),
             )
             .child(status)
@@ -1410,12 +1344,12 @@ impl Render for RustDroidPull {
                     .flex()
                     .items_center()
                     .child(drag())
-                    .when_some(activity.clone(), |d, (text, _, _)| d.child(drag_area(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis(), &self.title_press).child(text)))
-                    .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgb(t().line)).child(theme_button("theme-system", "\u{E7F4}", svg_icon!("system"), "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", svg_icon!("light"), "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", svg_icon!("dark"), "Dark theme", Mode::Dark)))
+                    .when_some(activity.clone(), |d, (text, _, _)| d.child(drag_area(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis(), &self.title_press).child(text)))
+                    .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgba(t().line)).child(theme_button("theme-system", "\u{E7F4}", icon!("system"), "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", icon!("light"), "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", icon!("dark"), "Dark theme", Mode::Dark)))
                     .when(own_frame, |d| {
-                        d.child(caption("minimize", "\u{E921}", svg_icon!("minimize"), WindowControlArea::Min, t().surface))
-                            .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, if window.is_maximized() { svg_icon!("restore") } else { svg_icon!("maximize") }, WindowControlArea::Max, t().surface))
-                            .child(caption("close", "\u{E8BB}", svg_icon!("close"), WindowControlArea::Close, 0xc42b1c))
+                        d.child(caption("minimize", "\u{E921}", icon!("minimize"), WindowControlArea::Min, t().hover))
+                            .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, if window.is_maximized() { icon!("restore") } else { icon!("maximize") }, WindowControlArea::Max, t().hover))
+                            .child(caption("close", "\u{E8BB}", icon!("close"), WindowControlArea::Close, 0xc42b1cff))
                     }),
             );
 
@@ -1428,7 +1362,7 @@ impl Render for RustDroidPull {
                 .py_1p5()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if selected { t().sync } else { t().line }))
+                .border_color(rgba(if selected { t().accent_text } else { t().line }))
                 .when(!running, |d| d.cursor_pointer())
                 .child(p.label.clone())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1453,17 +1387,19 @@ impl Render for RustDroidPull {
         div()
             .relative()
             .size_full()
-            .bg(rgb(t().bg))
-            .text_color(rgb(t().fg))
-            .text_base()
+            .bg(rgba(if self.settings.glass { t().glass } else { t().glass_off }))
+            .font_family(theme::UI)
+            .text_color(rgba(t().ink))
+            .text_size(px(13.))
+            .line_height(gpui::relative(1.45))
             .flex()
             .flex_col()
             .child(titlebar)
             // Thin bar under the title bar for whatever runs; it sweeps when the amount of work is unknown. Always 3 px tall so the page does not jump.
             .child(div().flex_none().relative().h(px(3.)).overflow_hidden().when_some(activity, |d, (_, fraction, color)| {
-                d.bg(rgb(t().surface)).child(match fraction {
-                    Some(f) => div().h_full().w(gpui::relative(f.clamp(0.0, 1.0))).bg(rgb(color)).into_any_element(),
-                    None => div().absolute().top_0().h_full().w(gpui::relative(0.3)).bg(rgb(color)).with_animation("sweep", Animation::new(Duration::from_millis(1400)).repeat(), |d, delta| d.left(gpui::relative(delta * 1.3 - 0.3))).into_any_element(),
+                d.bg(rgba(t().hover)).child(match fraction {
+                    Some(f) => div().h_full().w(gpui::relative(f.clamp(0.0, 1.0))).bg(rgba(color)).into_any_element(),
+                    None => div().absolute().top_0().h_full().w(gpui::relative(0.3)).bg(rgba(color)).with_animation("sweep", Animation::new(Duration::from_millis(1400)).repeat(), |d, delta| d.left(gpui::relative(delta * 1.3 - 0.3))).into_any_element(),
                 })
             }))
             .child(
@@ -1482,20 +1418,20 @@ impl Render for RustDroidPull {
                         section()
                             // The title bar names the connected phone, so the picker only shows when there is a choice.
                             .when(self.phones.len() > 1, |d| d.child(label("Phone")).child(phones))
-                            .when(self.phones.is_empty(), |d| d.child(div().text_color(rgb(t().muted)).child("Connect a phone with USB debugging enabled.")))
-                            .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgb(t().bad)).child(e)))
-                            .child(heading("Phone folders", t().sync))
+                            .when(self.phones.is_empty(), |d| d.child(div().text_color(rgba(t().ink3)).child("Connect a phone with USB debugging enabled.")))
+                            .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgba(t().bad)).child(e)))
+                            .child(heading("Phone folders", t().accent_text))
                             .child(folder_tree)
                             .when(!self.blocked(), |d| d.child(label_text(tree_hint)))
-                            .child(heading("PC folder", t().sync).pt_2())
+                            .child(heading("PC folder", t().accent_text).pt_2())
                             .child(div().flex().gap_2().child(field(pc_text)).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if !this.locked() {
                                     this.choose_pc_dir(cx)
                                 }
                             }))))
-                            .when_some(self.refused.clone(), |d, why| d.child(div().text_sm().text_color(rgb(t().warn)).child(why)))
+                            .when_some(self.refused.clone(), |d, why| d.child(div().text_sm().text_color(rgba(t().warn)).child(why)))
                             // Without a portal Linux has no folder dialog, and the button would seem dead.
-                            .when(self.pick_failed, |d| d.child(div().text_sm().text_color(rgb(t().bad)).child(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." })))
+                            .when(self.pick_failed, |d| d.child(div().text_sm().text_color(rgba(t().bad)).child(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." })))
                             .child(
                                 div()
                                     .flex()
@@ -1508,7 +1444,7 @@ impl Render for RustDroidPull {
                                             cx.notify();
                                         }))
                                     } else {
-                                        accent(button("sync", "Sync to PC", can_sync), t().sync, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        accent(button("sync", "Sync to PC", can_sync), t().accent, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                             if this.link == Link::Connected && this.check.is_none() {
                                                 this.request_sync();
                                                 cx.notify();
@@ -1524,7 +1460,7 @@ impl Render for RustDroidPull {
                                             }
                                         })))
                                     })
-                                    .child(div().flex_1().min_w_0().text_sm().text_color(rgb(t().muted)).child("One-way: copies new and changed files from the phone. Nothing on the phone is changed or deleted.")),
+                                    .child(div().flex_1().min_w_0().text_sm().text_color(rgba(t().ink3)).child("One-way: copies new and changed files from the phone. Nothing on the phone is changed or deleted.")),
                             ),
                     )
                     .child(divider())
@@ -1538,9 +1474,9 @@ impl Render for RustDroidPull {
                                     .h(px(12.))
                                     .w_full()
                                     .rounded_full()
-                                    .bg(rgb(t().surface))
+                                    .bg(rgba(t().hover))
                                     .overflow_hidden()
-                                    .child(div().h_full().w(gpui::relative(progress)).bg(rgb(t().sync))),
+                                    .child(div().h_full().w(gpui::relative(progress)).bg(rgba(t().accent_text))),
                             )
                             .child(
                                 div()
@@ -1556,9 +1492,9 @@ impl Render for RustDroidPull {
                                         _ => "–".into(),
                                     })),
                             )
-                            .when(!s.current.is_empty(), |d| d.child(div().text_sm().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("⇣ {}", s.current))))
-                            .when(!message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgb(if s.phase == Phase::Error { t().bad } else { t().muted }))).child(message)))
-                            .when(!s.failed.is_empty(), |d| d.child(div().text_sm().text_color(rgb(t().bad)).child(format!("Failed after {} attempts ({}): {}", sync::RETRIES, s.failed.len(), s.failed.join(", ")))))
+                            .when(!s.current.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("⇣ {}", s.current))))
+                            .when(!message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgba(if s.phase == Phase::Error { t().bad } else { t().ink3 }))).child(message)))
+                            .when(!s.failed.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().bad)).child(format!("Failed after {} attempts ({}): {}", sync::RETRIES, s.failed.len(), s.failed.join(", ")))))
                             .when(!s.log.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -1569,7 +1505,7 @@ impl Render for RustDroidPull {
                                         .overflow_y_scroll()
                                         .p_2()
                                         .rounded_md()
-                                        .bg(rgb(t().surface))
+                                        .bg(rgba(t().hover))
                                         .text_xs()
                                         .font_family(self.mono.clone())
                                         .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
@@ -1578,7 +1514,7 @@ impl Render for RustDroidPull {
                     )),
             )
             .children(dialog)
-            .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgb(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
+            .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgba(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
     }
 }
 
@@ -1589,9 +1525,10 @@ fn main() {
         std::process::exit(1);
     }
     gpui_platform::application().run(|cx: &mut App| {
+        theme::load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(1120.), px(816.)), cx);
         let opened = cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), appears_transparent: true, ..Default::default() }), app_id: LINUX.then(|| "rustdroidpull".into()), window_decorations: LINUX.then_some(WindowDecorations::Client), ..Default::default() },
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), window_min_size: Some(size(px(940.), px(660.))), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), appears_transparent: true, ..Default::default() }), app_id: LINUX.then(|| "rustdroidpull".into()), window_decorations: LINUX.then_some(WindowDecorations::Client), ..Default::default() },
             |window, cx| cx.new(|cx| RustDroidPull::new(window, cx)),
         );
         cx.spawn(async move |cx| {
