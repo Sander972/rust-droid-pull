@@ -2,6 +2,7 @@
 
 pub mod adb;
 pub mod paths;
+pub mod readout;
 pub mod settings;
 pub mod storage;
 
