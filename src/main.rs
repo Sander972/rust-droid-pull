@@ -711,7 +711,7 @@ impl Render for RustDroidPull {
             .flex()
             .flex_col()
             .child(titlebar)
-            .child(theme::fade_in(if self.page == Page::Storage { div().id("page").flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(page) } else { div().id("page").flex_1().min_h_0().child(page) }, ("page-in", self.page as u64), 250))
+            .child(theme::fade_in(if self.page == Page::Storage { div().id("page").flex_1().min_h_0().overflow_y_scroll().child(page) } else { div().id("page").flex_1().min_h_0().child(page) }, ("page-in", self.page as u64), 250))
             .children(dialog)
             .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgba(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
     }

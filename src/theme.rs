@@ -144,6 +144,11 @@ pub fn panel() -> gpui::Div {
     div().flex().flex_col().rounded(px(10.)).border_1().border_color(rgba(t().line)).bg(rgba(t().panel))
 }
 
+/// The title of a panel or dialog.
+pub fn title(text: String) -> gpui::Div {
+    div().flex_none().font_family(DISPLAY).font_weight(FontWeight::MEDIUM).child(text)
+}
+
 /// The fill of an accent, whatever the current one is.
 pub fn accent_of(accent: Accent) -> u32 {
     theme(true, accent).accent
@@ -208,19 +213,10 @@ pub fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool) -
         .child(label)
 }
 
-/// Colour a button by its role (`t().accent_text`, `t().accent_text`, `t().bad`): filled for the main action of a section, outlined for the others.
+/// Colour a button by its role: filled (`t().accent`, `t().bad`) for the main action of a panel, outlined (`t().accent_text`, `t().bad`) for the others.
 pub fn accent(b: gpui::Stateful<gpui::Div>, color: u32, filled: bool) -> gpui::Stateful<gpui::Div> {
     let b = b.border_color(rgba(color)).font_weight(FontWeight::SEMIBOLD);
     if filled { b.bg(rgba(color)).text_color(rgba(if color == t().accent { t().on_accent } else { t().check })) } else { b.text_color(rgba(color)) }
-}
-
-pub fn label_text(text: String) -> gpui::Div {
-    div().text_sm().text_color(rgba(t().ink3)).child(text)
-}
-
-/// A flat section: no box, just a column; sections are told apart by headings and dividers.
-pub fn section() -> gpui::Div {
-    div().flex().flex_col().gap_2()
 }
 
 #[cfg(test)]

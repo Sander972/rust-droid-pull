@@ -16,14 +16,14 @@ use rust_droid_pull::tree::{self, Row, Tick};
 use rust_droid_pull::udev;
 
 use crate::storage_page::ring_path;
-use crate::theme::{self, accent, button, dest_button, fade_in, panel, t, tint, tnum};
+use crate::theme::{self, accent, button, dest_button, fade_in, panel, t, tint, title, tnum};
 use crate::wires::{Layout, Plan};
 use crate::{Link, Next, RustDroidPull};
 
 const BAND: f32 = 112.;
 pub const HUB: f32 = 132.;
 /// Space around the panels.
-const EDGE: f32 = 14.;
+pub const EDGE: f32 = 14.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -98,10 +98,6 @@ fn appear(row: gpui::Stateful<gpui::Div>, side: &str, rel: &str) -> AnyElement {
 
 fn header() -> gpui::Div {
     div().flex_none().h(px(42.)).flex().items_center().gap(px(10.)).px(px(10.))
-}
-
-fn title(text: String) -> gpui::Div {
-    div().flex_none().font_family(theme::DISPLAY).font_weight(FontWeight::MEDIUM).child(text)
 }
 
 fn scroll(id: &'static str) -> gpui::Stateful<gpui::Div> {
