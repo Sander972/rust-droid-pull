@@ -17,7 +17,7 @@ Produce and publish the app.
 
 ```console
 cargo build --release   # target/release/RustDroidPull.exe, no console window (windows_subsystem = "windows")
-iscc /DAppVersion=0.1.0 installer\RustDroidPull.iss   # target\installer\RustDroidPull-0.1.0-setup.exe (Inno Setup 6: winget install JRSoftware.InnoSetup)
+iscc /DAppVersion=0.2.0 installer\RustDroidPull.iss   # target\installer\RustDroidPull-0.2.0-setup.exe (Inno Setup 6: winget install JRSoftware.InnoSetup)
 ```
 
 Linux (on Ubuntu 22.04):

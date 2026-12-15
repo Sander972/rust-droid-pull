@@ -40,7 +40,8 @@ Phone in WSL: install `usbipd-win` on Windows, `usbipd bind --busid <id>` once a
 2. `cargo test`, `cargo clippy --all-targets`.
 3. Device check with `examples/` before touching the UI ([[testing]]).
 4. UI change in the page files, wording in `src/readout.rs` (with a test); verify with a screenshot ([[testing]]).
-5. Design-heavy features: superpowers spec/plan, then distill durable facts into `context/` (feature note, ADR) and archive the spec in `context/archive/superpowers/`.
+5. Large UI changes: first a live, clickable HTML mockup in `context/designs/`, changed until the user accepts it, then a plan in `context/plans/`, and only then code. Hand over the page itself, not screenshots of it.
+6. Design-heavy features: superpowers spec/plan, then distill durable facts into `context/` (feature note, ADR) and archive the spec in `context/archive/superpowers/`.
 
 ## Two sessions in this folder
 
