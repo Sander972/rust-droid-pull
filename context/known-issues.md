@@ -14,6 +14,8 @@ tags:
 - libadb examples find the key via `HOME`, which Windows does not set.
 - Android sync `LIST` returns an **empty listing, not an error**, for folders adb cannot read (e.g. `/data`): sync silently skips their files.
 - Sync retries device errors like "Permission denied" pointlessly (3 attempts, ~6 s; harmless).
+- **A full PC disk is not recognised**: the PC folder still exists, so every remaining file gets its 3 attempts (~6 s each) before it is listed as failed, unlike a missing drive, which stops the sync at once. Read in `sync::run` on 2026-12-15, not tried.
+- Killing the app in the middle of a file leaves `<name>.rdp-part` on the PC (seen 2026-12-15). Harmless: the next sync of that file overwrites and renames it. A normal Stop removes it.
 - After a delete, the phone Gallery may still show deleted photos until Android rescans (not handled).
 - A ticked sync folder deleted on the phone vanishes from the tree but stays in the selection (counts 0 files, cannot be unticked in the app). See [[sync]].
 
@@ -34,7 +36,7 @@ tags:
 - After a real sync ends in `Phase::Error`, and after a failed folder listing, the link resets to `Searching` so the watcher re-checks; an estimate error does not (no reconnect loop).
 - adb deletes skip the phone recycle bin: no undo.
 - GPUI on Windows renders `☑` (and similar ballot-box symbols) as a **colour emoji that ignores `text_color`**: two states that differ only by colour look identical. Draw such indicators as styled divs (the tree checkbox does); plain `✓` and `▸`/`▾` render as normal text.
-- GPUI 0.3 scroll containers never stop wheel propagation (`paint_scroll_listener` in `div.rs` only updates its offset), so a nested `overflow_y_scroll` list and the `page` scroll together. Fix: `.on_scroll(|_, _, cx| cx.stop_propagation())` on the inner list; its own scroll still runs first (bubble iterates listeners in reverse, the scroll listener is registered after user ones). Applied to `folder-tree` only (2026-12-14); `trash-list`, `items`, `log` still chain to the page. Side effect: the page does not scroll while the pointer is over the list, even at its end. Not yet verified in the running app.
+- GPUI 0.3 scroll containers never stop wheel propagation (`paint_scroll_listener` in `div.rs` only updates its offset), so a nested `overflow_y_scroll` list and the `page` scroll together. Fix: `.on_scroll(|_, _, cx| cx.stop_propagation())` on the inner list; its own scroll still runs first (bubble iterates listeners in reverse, the scroll listener is registered after user ones). Applied to both trees of the Sync page and the Linux USB panel (`scroll()` in `sync_page.rs`); `trash-list` and `items` on the Storage page still chain to the page. Side effect: the page does not scroll while the pointer is over the list, even at its end.
 
 - GPUI returns the first window-control hitbox under the mouse: a `WindowControlArea::Drag` over a clickable element swallows its clicks. Put `window_control_area(..)` only on non-clickable parts of the title bar (fillers, labels, the status while it has no action).
 - GPUI `with_animation` honours `App::reduce_motion`: repeating animations render at their start state with no frames. One-shot animations render at their end state.
@@ -43,6 +45,7 @@ tags:
 - GPUI 0.3 window blur on Windows: `WindowBackgroundAppearance::Blurred` sets the acrylic accent through `SetWindowCompositionAttribute`, and `window.set_background_appearance` switches it at run time. Seen working on Windows 11 on 2026-12-15, both themes. `PrintWindow` screenshots do not show it ([[testing]]).
 - GPUI lays out the whole window before painting any of it, so a `canvas` may read in its paint step what other elements stored in their prepaint step (the traces do).
 - GPUI answers Windows' `WM_NCHITTEST` from the last mouse position it saw.
+- Rust 2024: a helper that takes `cx: &mut Context<Self>` and returns `impl IntoElement` keeps `cx` borrowed, so it cannot be called in a loop or `map` ("captured variable cannot escape"). Return `AnyElement`, or add `+ use<>`.
 
 - GPUI 0.3 on Linux: `window_control_area` does nothing (Wayland and X11), the app moves, resizes and closes its window itself. `svg()` does not inherit the text colour. The font name `monospace` is not resolved (`mono_font` picks an installed one).
 - X11 without a compositor: GPUI refuses client-side decorations, the window manager draws its own frame, and the app hides its window buttons (`own_frame`).
