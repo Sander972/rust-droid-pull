@@ -1,5 +1,5 @@
 ; Inno Setup script: per-user install (no admin prompt) into %LOCALAPPDATA%\Programs\RustDroidPull.
-; Build: iscc /DAppVersion=0.1.0 installer\RustDroidPull.iss  ->  target\installer\RustDroidPull-0.1.0-setup.exe
+; Build: iscc /DAppVersion=0.2.0 installer\RustDroidPull.iss  ->  target\installer\RustDroidPull-0.2.0-setup.exe
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
