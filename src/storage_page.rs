@@ -6,7 +6,7 @@ use gpui::{ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, 
 use rust_droid_pull::storage::{self, Node};
 
 use crate::theme::{accent, button, label_text, section, t};
-use crate::{Link, Page, RustDroidPull, heading};
+use crate::{Link, Page, RustDroidPull};
 
 const CHART: f32 = 440.;
 /// Radius of the centre disc, then the width of each ring.
@@ -69,11 +69,8 @@ impl RustDroidPull {
     /// Add the folder the chart shows to the sync selection.
     pub fn add_to_sync(&mut self, cx: &mut Context<Self>) {
         let changed = self.settings.toggled(&self.zoom.join("/"));
-        if self.apply(changed) {
-            self.schedule_estimate();
-        }
-        self.page = Page::Sync;
-        cx.notify();
+        self.page = Page::Sync; // which also says why, if it was refused
+        self.apply(changed, cx);
     }
 
     /// Open the confirmation for the whole delete list and check the PC copies in the background.
@@ -489,7 +486,7 @@ fn slice_color(top: usize, depth: usize) -> Hsla {
 }
 
 /// A ring segment between radii `r0..r1` and angles `a0..a1` (clockwise from 12 o'clock), as a polygon.
-fn ring_path(c: Point<Pixels>, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<gpui::Path> {
+pub fn ring_path(c: Point<Pixels>, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<gpui::Path> {
     if a1 <= a0 {
         return None;
     }
@@ -501,4 +498,9 @@ fn ring_path(c: Point<Pixels>, r0: f32, r1: f32, a0: f32, a1: f32) -> Option<gpu
     let mut b = PathBuilder::fill();
     b.add_polygon(&points, true);
     b.build().ok()
+}
+
+/// A section title with a bar in the colour of its function.
+fn heading(text: impl Into<SharedString>, color: u32) -> gpui::Div {
+    div().flex().items_center().gap_2().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child(div().w(px(3.)).h(px(14.)).rounded_full().bg(rgba(color))).child(text.into())
 }

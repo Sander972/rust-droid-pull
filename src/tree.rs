@@ -1,6 +1,6 @@
 //! Sync folder selection: tick states, the rows of the lazy phone folder tree, and the settings line that stores the selection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::storage::{self, ROOT};
@@ -52,18 +52,36 @@ pub struct Row {
 
 /// Visible rows, depth first from /sdcard (key `""`), going into the `open` folders only; `children` maps a listed folder to its subfolder names.
 pub fn rows(children: &HashMap<String, Vec<String>>, open: &HashSet<String>) -> Vec<Row> {
-    fn add(dir: &str, depth: usize, children: &HashMap<String, Vec<String>>, open: &HashSet<String>, out: &mut Vec<Row>) {
-        for name in children.get(dir).into_iter().flatten() {
-            let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
-            out.push(Row { rel: rel.clone(), name: name.clone(), depth });
-            if open.contains(&rel) {
-                add(&rel, depth + 1, children, open, out);
-            }
+    rows_under("", 0, children, open)
+}
+
+/// Like [`rows`], for what is below `dir`, starting at `depth`.
+pub fn rows_under(dir: &str, depth: usize, children: &HashMap<String, Vec<String>>, open: &HashSet<String>) -> Vec<Row> {
+    let mut out = vec![];
+    for name in children.get(dir).into_iter().flatten() {
+        let rel = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
+        out.push(Row { rel: rel.clone(), name: name.clone(), depth });
+        if open.contains(&rel) {
+            out.extend(rows_under(&rel, depth + 1, children, open));
         }
     }
-    let mut out = vec![];
-    add("", 0, children, open, &mut out);
     out
+}
+
+/// The row that stands for `rel`: its own, or that of the nearest folder above it.
+pub fn shown_at(rows: &[Row], rel: &str) -> Option<usize> {
+    (0..rows.len()).filter(|&i| inside(rel, &rows[i].rel)).max_by_key(|&i| rows[i].rel.len())
+}
+
+/// Give every ticked folder the least used of `n` colours; it keeps its colour until it is unticked.
+pub fn assign_colors(colors: &mut BTreeMap<String, usize>, selection: &[String], n: usize) {
+    colors.retain(|rel, _| selection.contains(rel));
+    for rel in selection {
+        if !colors.contains_key(rel) {
+            let color = (0..n).min_by_key(|i| colors.values().filter(|c| *c == i).count()).unwrap_or(0);
+            colors.insert(rel.clone(), color);
+        }
+    }
 }
 
 /// Settings line 1 → selection: tab-separated paths relative to /sdcard, or an old single absolute phone folder (kept only if it lies inside /sdcard, and /sdcard itself becomes nothing).
@@ -155,6 +173,34 @@ mod tests {
         let open = HashSet::from(["DCIM".to_string()]);
         let r: Vec<(String, usize)> = rows(&children, &open).into_iter().map(|r| (r.rel, r.depth)).collect();
         assert_eq!(r, [("DCIM".into(), 0), ("DCIM/Camera".into(), 1), ("Music".into(), 0)]);
+    }
+
+    #[test]
+    fn rows_under_one_folder() {
+        let children = HashMap::from([("".to_string(), vec!["DCIM".to_string(), "Music".to_string()]), ("DCIM".to_string(), vec!["Camera".to_string(), "Raw".to_string()]), ("DCIM/Camera".to_string(), vec!["2024".to_string()])]);
+        let open = HashSet::from(["DCIM".to_string(), "DCIM/Camera".to_string()]);
+        let r: Vec<(String, usize)> = rows_under("DCIM", 1, &children, &open).into_iter().map(|r| (r.rel, r.depth)).collect();
+        assert_eq!(r, [("DCIM/Camera".into(), 1), ("DCIM/Camera/2024".into(), 2), ("DCIM/Raw".into(), 1)]);
+    }
+
+    #[test]
+    fn a_hidden_folder_shows_at_its_nearest_row() {
+        let row = |rel: &str| Row { rel: rel.into(), name: rel.into(), depth: 0 };
+        let rows = [row("DCIM"), row("DCIM/Camera"), row("Music")];
+        assert_eq!(shown_at(&rows, "DCIM/Camera/2024"), Some(1));
+        assert_eq!(shown_at(&rows, "DCIM/Raw"), Some(0));
+        assert_eq!(shown_at(&rows, "DCIMX"), None, "deleted on the phone");
+    }
+
+    #[test]
+    fn colors_stay_until_unticked() {
+        let sel = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut colors = BTreeMap::new();
+        assign_colors(&mut colors, &sel(&["B", "A", "C"]), 2);
+        assert_eq!(colors, BTreeMap::from([("B".into(), 0), ("A".into(), 1), ("C".into(), 0)]), "least used first");
+        assign_colors(&mut colors, &sel(&["A", "C"]), 2);
+        assign_colors(&mut colors, &sel(&["A", "C", "D", "E"]), 2);
+        assert_eq!(colors, BTreeMap::from([("A".into(), 1), ("C".into(), 0), ("D".into(), 0), ("E".into(), 1)]));
     }
 
     #[test]

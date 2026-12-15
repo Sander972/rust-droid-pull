@@ -212,17 +212,9 @@ pub fn label_text(text: String) -> gpui::Div {
     div().text_sm().text_color(rgba(t().ink3)).child(text)
 }
 
-pub fn label(text: &'static str) -> gpui::Div {
-    div().text_sm().text_color(rgba(t().ink3)).child(text)
-}
-
 /// A flat section: no box, just a column; sections are told apart by headings and dividers.
 pub fn section() -> gpui::Div {
     div().flex().flex_col().gap_2()
-}
-
-pub fn divider() -> gpui::Div {
-    div().flex_none().h(px(1.)).bg(rgba(t().line))
 }
 
 #[cfg(test)]

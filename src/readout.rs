@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::sync::{self, Phase, Status};
+use crate::storage;
+use crate::sync::{self, Folder, Phase, Status};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hub {
@@ -100,6 +101,54 @@ pub fn readout(v: &View) -> Readout {
             Phase::Estimated => out(Hub::Ready, &size(s.total_bytes), "", format!("{} · about {}", count(s.total_files, "new or changed file"), rough(sync::estimate(s.total_bytes, s.total_files, v.rate))), Action::Sync),
             _ => checking(),
         }
+    }
+}
+
+/// What a row says about its folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    None,
+    /// In the colour of the folder.
+    Text(String),
+    Muted(String),
+    Bad(String),
+    /// The PC folder does not exist yet.
+    New,
+}
+
+/// The status of a ticked folder, and how many of its files failed.
+fn folder<'a>(s: &'a Status, rel: &str) -> Option<(&'a Folder, u64)> {
+    let failed = || s.failed.iter().filter(|f| storage::covered(&[rel.to_string()], f)).count() as u64;
+    s.folders.iter().find(|f| f.rel == rel).map(|f| (f, failed()))
+}
+
+/// At the phone end: what is new there, or how far copying is.
+pub fn phone_note(s: &Status, rel: &str) -> Note {
+    let Some((f, failed)) = folder(s, rel) else { return Note::None };
+    if s.dry_run {
+        if f.files == 0 { Note::Muted("up to date".into()) } else { Note::Text(format!("{} new · {}", f.files, size(f.bytes))) }
+    } else if failed > 0 {
+        Note::Bad(format!("{failed} failed"))
+    } else if f.done_files == f.files {
+        Note::Text("✓".into())
+    } else if f.done_files > 0 || f.done_bytes > 0 {
+        Note::Text(format!("{} / {}", f.done_files, f.files))
+    } else {
+        Note::Text(format!("{} new", f.files))
+    }
+}
+
+/// At the PC end: the file arriving, how many have arrived, or that the folder is new.
+pub fn pc_note(s: &Status, rel: &str) -> Note {
+    let Some((f, failed)) = folder(s, rel) else { return Note::None };
+    if s.live.is_some_and(|i| s.folders[i].rel == rel) {
+        Note::Muted(s.current.rsplit('/').next().unwrap_or_default().into())
+    } else if f.files > 0 && f.done_files == f.files {
+        Note::Text(format!("+{}", f.files - failed.min(f.files)))
+    } else if !f.exists {
+        Note::New
+    } else {
+        Note::None
     }
 }
 
@@ -218,6 +267,24 @@ mod tests {
         let s = Status { done_files: 4, message: "Lost the phone. Reconnect it and press Retry: files already copied are skipped.".into(), ..real(Phase::Error) };
         let (hub, _, _, sub, _, enabled, _) = says(s, |v| v.connected = false);
         assert!(hub == Hub::Stopped && !enabled && sub.starts_with("Lost the phone"));
+    }
+
+    #[test]
+    fn folders_say_how_far_they_are() {
+        let folder = |rel: &str, files, done_files, exists| Folder { rel: rel.into(), files, bytes: files * 1_000_000, done_files, exists, ..Default::default() };
+        let folders = vec![folder("A", 254, 254, true), folder("B", 254, 40, true), folder("C", 3, 0, false), folder("D", 0, 0, true)];
+        let notes = |s: &Status| folders.iter().map(|f| (phone_note(s, &f.rel), pc_note(s, &f.rel))).collect::<Vec<_>>();
+        let text = |t: &str| Note::Text(t.into());
+        let muted = |t: &str| Note::Muted(t.into());
+
+        let s = Status { folders: folders.iter().map(|f| Folder { done_files: 0, ..f.clone() }).collect(), ..estimate(Phase::Estimated, 511, 1) };
+        assert_eq!(notes(&s), [(text("254 new · 254 MB"), Note::None), (text("254 new · 254 MB"), Note::None), (text("3 new · 3 MB"), Note::New), (muted("up to date"), Note::None)]);
+        let s = Status { running: true, live: Some(1), current: "/sdcard/B/x/IMG 1.jpg".into(), folders: folders.clone(), ..real(Phase::Copying) };
+        assert_eq!(notes(&s), [(text("✓"), text("+254")), (text("40 / 254"), muted("IMG 1.jpg")), (text("3 new"), Note::New), (text("✓"), Note::None)]);
+        let s = Status { folders: folders.clone(), failed: vec!["A/x.jpg".into(), "A/y.jpg".into(), "AA/z".into()], ..real(Phase::Done) };
+        assert_eq!(notes(&s)[0], (Note::Bad("2 failed".into()), text("+252")));
+        assert_eq!(phone_note(&s, "not in this sync"), Note::None);
+        assert_eq!(phone_note(&Status::default(), "A"), Note::None);
     }
 
     #[test]

@@ -48,8 +48,7 @@ impl RustDroidPull {
     /// Change settings that cannot be refused.
     fn set(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let changed = self.settings.changed(edit);
-        self.apply(changed);
-        cx.notify();
+        self.apply(changed, cx);
     }
 
     pub fn settings_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
