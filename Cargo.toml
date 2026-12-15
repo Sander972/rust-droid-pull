@@ -21,5 +21,9 @@ ignore = "0.4"
 gpui = "0.3"
 gpui_platform = "0.3"
 
+# Without these GPUI runs headless on Linux: no window and no error.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+
 [build-dependencies]
 winresource = "0.1"

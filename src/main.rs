@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
+use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::paths;
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
@@ -53,6 +53,14 @@ enum Mode {
 
 /// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons and the theme switch.
 const ICONS: &str = "Segoe Fluent Icons";
+/// GPUI ignores `window_control_area` on Linux and the Windows icon font is missing there, so the title bar handles its own clicks and draws SVG icons.
+const LINUX: bool = cfg!(target_os = "linux");
+/// The icons for Linux, where neither the Windows icon font nor an emoji font can be counted on.
+macro_rules! svg_icon {
+    ($name:literal) => {
+        gpui::svg().data(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice())
+    };
+}
 const CHART: f32 = 440.;
 /// Radius of the centre disc, then the width of each ring.
 const R0: f32 = 64.;
@@ -131,6 +139,8 @@ struct RustDroidPull {
     shown_running: bool,
     mode: Mode,
     icon: Arc<gpui::Image>,
+    /// Linux: the left button went down on a title bar drag area, so moving the mouse moves the window.
+    title_press: Rc<Cell<bool>>,
     _poll: Task<()>,
     _watch: Task<()>,
     _appearance: Subscription,
@@ -187,7 +197,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, selection, pc_dir, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, rate, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mode, title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -992,7 +1002,7 @@ impl RustDroidPull {
                             }))
                         }),
                 )
-                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(format!("📁  {}", r.name)))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(LINUX, |d| d.flex().items_center().gap_2().child(svg_icon!("folder").flex_none().size(px(15.)).text_color(rgb(t().warn))).child(r.name.clone())).when(!LINUX, |d| d.child(format!("📁  {}", r.name))))
         });
         div()
             .id("folder-tree")
@@ -1010,6 +1020,53 @@ impl RustDroidPull {
             .when(!self.children.contains_key(""), |d| d.child(div().px_3().py_1().text_color(rgb(t().muted)).child(if self.link == Link::Connected { "Loading…" } else { "Connect the phone to see its folders." })))
             .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgb(t().bad)).child(e)))
             .children(rows)
+    }
+}
+
+/// Make a title bar part move the window when dragged and toggle maximize on double-click: Windows does it by itself for a `Drag` area, on Linux the app has to.
+fn drag_area<E: InteractiveElement>(el: E, press: &Rc<Cell<bool>>) -> E {
+    let el = el.window_control_area(WindowControlArea::Drag);
+    if !LINUX {
+        return el;
+    }
+    let (down, up, moved) = (press.clone(), press.clone(), press.clone());
+    el.on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, _| {
+        down.set(e.click_count == 1);
+        if e.click_count == 2 {
+            window.zoom_window();
+        }
+    })
+    .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+    .on_mouse_move(move |e: &MouseMoveEvent, window, _| {
+        if moved.replace(false) && e.dragging() {
+            window.start_window_move();
+        }
+    })
+}
+
+/// The window edges that can be dragged to resize: none on a side that touches the screen edge or another tiled window.
+fn resize_edges(tiled: Tiling) -> Vec<ResizeEdge> {
+    let Tiling { top, left, right, bottom } = tiled;
+    // Corners come last, so they lie over the ends of the sides.
+    [(ResizeEdge::Top, top), (ResizeEdge::Left, left), (ResizeEdge::Right, right), (ResizeEdge::Bottom, bottom), (ResizeEdge::TopLeft, top || left), (ResizeEdge::TopRight, top || right), (ResizeEdge::BottomLeft, bottom || left), (ResizeEdge::BottomRight, bottom || right)]
+        .into_iter()
+        .filter_map(|(edge, blocked)| (!blocked).then_some(edge))
+        .collect()
+}
+
+/// An invisible strip along a window edge (or a square in a corner) that resizes the window.
+fn resize_handle(edge: ResizeEdge) -> impl IntoElement {
+    let (side, corner) = (px(5.), px(10.));
+    let strip = div().absolute().occlude().on_mouse_down(MouseButton::Left, move |_, window, _| window.start_window_resize(edge));
+    match edge {
+        ResizeEdge::Top => strip.top_0().left_0().w_full().h(side).cursor(CursorStyle::ResizeUpDown),
+        ResizeEdge::Bottom => strip.bottom_0().left_0().w_full().h(side).cursor(CursorStyle::ResizeUpDown),
+        ResizeEdge::Left => strip.top_0().left_0().h_full().w(side).cursor(CursorStyle::ResizeLeftRight),
+        ResizeEdge::Right => strip.top_0().right_0().h_full().w(side).cursor(CursorStyle::ResizeLeftRight),
+        ResizeEdge::TopLeft => strip.top_0().left_0().size(corner).cursor(CursorStyle::ResizeUpLeftDownRight),
+        ResizeEdge::BottomRight => strip.bottom_0().right_0().size(corner).cursor(CursorStyle::ResizeUpLeftDownRight),
+        ResizeEdge::TopRight => strip.top_0().right_0().size(corner).cursor(CursorStyle::ResizeUpRightDownLeft),
+        ResizeEdge::BottomLeft => strip.bottom_0().left_0().size(corner).cursor(CursorStyle::ResizeUpRightDownLeft),
     }
 }
 
@@ -1204,7 +1261,7 @@ impl Render for RustDroidPull {
                 }))
         };
         // Only the parts without a click action are drag areas: GPUI hands Windows the first control area under the mouse, so a drag area over a tab would take its clicks.
-        let drag = || div().flex_1().h_full().window_control_area(WindowControlArea::Drag);
+        let drag = || drag_area(div().flex_1().h_full(), &self.title_press);
         let status = div()
             .id("connection")
             .role(if badge_action.is_some() { Role::Button } else { Role::Status })
@@ -1222,9 +1279,9 @@ impl Render for RustDroidPull {
             .text_sm()
             .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(badge_color)))
             .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(badge_text))
-            .when(badge_action.is_none(), |d| d.window_control_area(WindowControlArea::Drag))
+            .when(badge_action.is_none(), |d| drag_area(d, &self.title_press))
             .when_some(badge_action, |d, action| d.border_color(rgb(badge_color)).cursor_pointer().hover(|st| st.bg(rgb(t().surface))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
-        let theme_button = |id: &'static str, glyph: &'static str, name: &'static str, mode: Mode| {
+        let theme_button = |id: &'static str, glyph: &'static str, svg: gpui::Svg, name: &'static str, mode: Mode| {
             let on = self.mode == mode;
             div()
                 .id(id)
@@ -1242,14 +1299,16 @@ impl Render for RustDroidPull {
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(t().surface)).text_color(rgb(t().fg)))
                 .when(!on, |d| d.text_color(rgb(t().muted)).hover(|st| st.text_color(rgb(t().fg))))
-                .child(glyph)
+                .when(!LINUX, |d| d.child(glyph))
+                // An SVG does not inherit the text colour, so it follows the button's hover through the group.
+                .when(LINUX, |d| d.group(id).child(svg.size(px(14.)).text_color(rgb(if on { t().fg } else { t().muted })).group_hover(id, |st| st.text_color(rgb(t().fg)))))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mode = mode;
                     this.save();
                     cx.notify();
                 }))
         };
-        let caption = |id: &'static str, glyph: &'static str, area: WindowControlArea, hover: u32| {
+        let caption = |id: &'static str, glyph: &'static str, svg: gpui::Svg, area: WindowControlArea, hover: u32| {
             div()
                 .id(id)
                 .w(px(46.))
@@ -1261,8 +1320,21 @@ impl Render for RustDroidPull {
                 .text_size(px(10.))
                 .window_control_area(area)
                 .hover(move |st| if area == WindowControlArea::Close { st.bg(rgb(hover)).text_color(rgb(0xffffff)) } else { st.bg(rgb(hover)) })
-                .child(glyph)
+                .when(!LINUX, |d| d.child(glyph))
+                .when(LINUX, |d| {
+                    d.group(id).child(svg.size(px(14.)).text_color(rgb(t().fg)).group_hover(id, move |st| if area == WindowControlArea::Close { st.text_color(rgb(0xffffff)) } else { st })).on_click(move |_: &ClickEvent, window, _| match area {
+                        WindowControlArea::Min => window.minimize_window(),
+                        WindowControlArea::Max => window.zoom_window(),
+                        _ => window.remove_window(),
+                    })
+                })
         };
+        // On Linux the desktop may insist on its own title bar (X11 without a compositor): then leave the window buttons and resizing to it.
+        let tiling = match window.window_decorations() {
+            Decorations::Client { tiling } if LINUX => Some(tiling),
+            _ => None,
+        };
+        let own_frame = !LINUX || tiling.is_some();
         let titlebar = div()
             .flex_none()
             .h(px(40.))
@@ -1276,7 +1348,7 @@ impl Render for RustDroidPull {
                     .h_full()
                     .flex()
                     .items_center()
-                    .child(div().h_full().flex().items_center().gap_2().pl_3().pr_4().window_control_area(WindowControlArea::Drag).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("RustDroidPull")).child(div().text_xs().text_color(rgb(t().muted)).child(concat!("v", env!("CARGO_PKG_VERSION")))))
+                    .child(drag_area(div().h_full().flex().items_center().gap_2().pl_3().pr_4(), &self.title_press).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("RustDroidPull")).child(div().text_xs().text_color(rgb(t().muted)).child(concat!("v", env!("CARGO_PKG_VERSION")))))
                     .child(div().flex().gap_1().child(tab("tab-sync", "Sync", Page::Sync, t().sync)).child(tab("tab-storage", "Storage", Page::Storage, t().storage)))
                     .child(drag()),
             )
@@ -1288,11 +1360,13 @@ impl Render for RustDroidPull {
                     .flex()
                     .items_center()
                     .child(drag())
-                    .when_some(activity.clone(), |d, (text, _, _)| d.child(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis().window_control_area(WindowControlArea::Drag).child(text)))
-                    .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgb(t().line)).child(theme_button("theme-system", "\u{E7F4}", "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", "Dark theme", Mode::Dark)))
-                    .child(caption("minimize", "\u{E921}", WindowControlArea::Min, t().surface))
-                    .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, WindowControlArea::Max, t().surface))
-                    .child(caption("close", "\u{E8BB}", WindowControlArea::Close, 0xc42b1c)),
+                    .when_some(activity.clone(), |d, (text, _, _)| d.child(drag_area(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgb(t().muted)).whitespace_nowrap().overflow_hidden().text_ellipsis(), &self.title_press).child(text)))
+                    .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgb(t().line)).child(theme_button("theme-system", "\u{E7F4}", svg_icon!("system"), "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", svg_icon!("light"), "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", svg_icon!("dark"), "Dark theme", Mode::Dark)))
+                    .when(own_frame, |d| {
+                        d.child(caption("minimize", "\u{E921}", svg_icon!("minimize"), WindowControlArea::Min, t().surface))
+                            .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, if window.is_maximized() { svg_icon!("restore") } else { svg_icon!("maximize") }, WindowControlArea::Max, t().surface))
+                            .child(caption("close", "\u{E8BB}", svg_icon!("close"), WindowControlArea::Close, 0xc42b1c))
+                    }),
             );
 
         let phones = div().flex().flex_wrap().gap_2().children(self.phones.iter().enumerate().map(|(i, p)| {
@@ -1444,25 +1518,52 @@ impl Render for RustDroidPull {
                                         .rounded_md()
                                         .bg(rgb(t().surface))
                                         .text_xs()
-                                        .font_family("Consolas")
+                                        .font_family(if LINUX { "monospace" } else { "Consolas" })
                                         .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
                                 )
                             }),
                     )),
             )
             .children(dialog)
+            .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgb(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
     }
 }
 
 fn main() {
+    // Without a display GPUI would run on with no window and no message.
+    if LINUX && ["WAYLAND_DISPLAY", "DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|d| d.is_empty())) {
+        eprintln!("RustDroidPull needs a desktop: neither WAYLAND_DISPLAY nor DISPLAY is set.");
+        std::process::exit(1);
+    }
     gpui_platform::application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1120.), px(816.)), cx);
-        cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), appears_transparent: true, ..Default::default() }), ..Default::default() },
+        let opened = cx.open_window(
+            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(TitlebarOptions { title: Some("RustDroidPull".into()), appears_transparent: true, ..Default::default() }), app_id: LINUX.then(|| "rustdroidpull".into()), window_decorations: LINUX.then_some(WindowDecorations::Client), ..Default::default() },
             |window, cx| cx.new(|cx| RustDroidPull::new(window, cx)),
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| {
+            // Nothing is on screen yet, so a terminal is the only place to say why.
+            if let Err(e) = opened.await {
+                eprintln!("RustDroidPull could not open its window: {e:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_sides_cannot_be_resized() {
+        let none = Tiling::default();
+        assert_eq!(resize_edges(none).len(), 8);
+        assert!(resize_edges(Tiling::tiled()).is_empty());
+        let left_half = Tiling { top: true, left: true, bottom: true, right: false };
+        assert!(matches!(resize_edges(left_half)[..], [ResizeEdge::Right]));
+    }
 }
