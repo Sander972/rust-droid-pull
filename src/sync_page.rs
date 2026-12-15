@@ -625,7 +625,7 @@ impl RustDroidPull {
         self.panel_width = (width * 0.52).clamp(480., 720.);
         // The middle of the free space right of the panels.
         let hub_x = (EDGE + self.panel_width + width) / 2.;
-        let checking = self.next.is_some() || (s.running && s.dry_run);
+        let checking = readout::checking(s, self.next.is_some());
         let blocked = self.scan.lock().unwrap().running || self.deletion.lock().unwrap().running;
         let r = readout::readout(&View { connected: self.link == Link::Connected, ticked: self.settings.selection.len(), checking, blocked, status: s, rate: self.settings.rate.unwrap_or(sync::DEFAULT_RATE) });
         div()

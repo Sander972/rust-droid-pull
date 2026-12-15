@@ -63,6 +63,11 @@ pub struct Readout {
     pub details: bool,
 }
 
+/// Whether the numbers on screen are about to be replaced: an estimate runs, or one is `due` and nothing else runs.
+pub fn checking(s: &Status, due: bool) -> bool {
+    if s.running { s.dry_run } else { due }
+}
+
 pub fn readout(v: &View) -> Readout {
     let s = v.status;
     let (real, failed) = (!s.dry_run, s.failed.len() as u64);
@@ -307,6 +312,13 @@ mod tests {
         assert_eq!(notes(&s)[0], (Note::Bad("2 failed".into()), text("+252")));
         assert_eq!(phone_note(&s, "not in this sync"), Note::None);
         assert_eq!(phone_note(&Status::default(), "A"), Note::None);
+    }
+
+    #[test]
+    fn a_queued_estimate_does_not_hide_a_running_sync() {
+        assert!(!checking(&Status { running: true, ..real(Phase::Copying) }, true), "a folder was added on the Storage page meanwhile");
+        assert!(checking(&Status { running: true, ..estimate(Phase::Scanning, 0, 0) }, false));
+        assert!(checking(&real(Phase::Done), true) && !checking(&real(Phase::Done), false));
     }
 
     #[test]

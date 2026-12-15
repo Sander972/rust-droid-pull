@@ -95,6 +95,8 @@ struct RustDroidPull {
     details: bool,
     list_error: Option<String>,
     next: Option<Next>,
+    /// Serial of the phone the last real sync ran with.
+    synced: Option<String>,
     status: Shared,
     page: Page,
     /// The page the gear goes back to.
@@ -174,7 +176,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, pc_children: HashMap::new(), pc_open: HashSet::new(), colors: BTreeMap::new(), panel_width: 0., ports: Ports::default(), hub_bounds: Rc::default(), phone_clip: Rc::default(), pc_clip: Rc::default(), speed: Speed::default(), wires: Rc::default(), details: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, back: Page::Sync, focus, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()), _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, pc_children: HashMap::new(), pc_open: HashSet::new(), colors: BTreeMap::new(), panel_width: 0., ports: Ports::default(), hub_bounds: Rc::default(), phone_clip: Rc::default(), pc_clip: Rc::default(), speed: Speed::default(), wires: Rc::default(), details: false, list_error: None, next: None, synced: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, back: Page::Sync, focus, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()), _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -354,8 +356,8 @@ impl RustDroidPull {
                         if !this.children.contains_key("") && !this.expand.iter().any(|r| r.is_empty()) {
                             this.expand.push(String::new());
                         }
-                        // After a sync that failed, its message and Retry stay.
-                        let failed = {
+                        // After a sync that failed with this phone, its message and Retry stay.
+                        let failed = this.synced == this.serial() && {
                             let s = this.status.lock().unwrap();
                             s.phase == Phase::Error && !s.dry_run
                         };
@@ -495,6 +497,7 @@ impl RustDroidPull {
         if self.settings.selection.is_empty() {
             return;
         }
+        self.synced = Some(serial.clone());
         sync::start(sync::Job { serial, routes: self.settings.routes(), dry_run: false }, self.status.clone());
         cx.notify();
     }
