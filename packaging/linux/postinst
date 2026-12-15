@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+# Apply the USB access rule to phones already plugged in. Containers and chroots have no running udev: that must not fail the install.
+if [ "$1" = "configure" ] && command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
+fi
+#DEBHELPER#

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RustDroidPull
+Comment=Back up Android phone folders to this PC over USB
+Exec=RustDroidPull
+Icon=rustdroidpull
+Terminal=false
+Categories=Utility;
+Keywords=android;phone;backup;sync;adb;
+StartupWMClass=rustdroidpull

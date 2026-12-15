@@ -1,0 +1,2 @@
+# These run or are read on Linux, so they need LF even when checked out on Windows.
+/packaging/linux/** text eol=lf

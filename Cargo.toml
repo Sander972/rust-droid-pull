@@ -27,3 +27,23 @@ gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
 [build-dependencies]
 winresource = "0.1"
+
+# cargo deb  ->  rustdroidpull_<version>_amd64.deb
+[package.metadata.deb]
+name = "rustdroidpull"
+maintainer = "Sander972 <Sander972@users.noreply.github.com>"
+copyright = "2026 Sander972"
+license-file = ["LICENSE", "0"]
+section = "utils"
+revision = ""
+extended-description = "Copies the phone folders you pick into a folder on this PC over USB, only what is new or changed, and shows what takes space on the phone. It talks to the phone directly: no Android SDK or adb needed."
+# GPUI loads Vulkan at run time, so the automatic dependencies miss it.
+depends = "$auto, libvulkan1"
+recommends = "mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal-gtk | xdg-desktop-portal-backend"
+maintainer-scripts = "packaging/linux/"
+assets = [
+    ["target/release/RustDroidPull", "usr/bin/", "755"],
+    ["packaging/linux/70-rustdroidpull.rules", "usr/lib/udev/rules.d/", "644"],
+    ["packaging/linux/rustdroidpull.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/512x512/apps/rustdroidpull.png", "644"],
+]
