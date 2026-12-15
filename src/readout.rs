@@ -152,6 +152,28 @@ pub fn pc_note(s: &Status, rel: &str) -> Note {
     }
 }
 
+/// How the line of a folder is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trace {
+    Planned,
+    Checking,
+    /// Data flows through it now.
+    Copying,
+    /// Copied, or nothing to copy.
+    Finished,
+}
+
+pub fn trace(s: &Status, rel: &str, checking: bool) -> Trace {
+    if checking || (s.running && s.phase != Phase::Copying) {
+        return Trace::Checking;
+    }
+    match folder(s, rel) {
+        Some((f, _)) if s.running && s.live.is_some_and(|i| s.folders[i].rel == f.rel) => Trace::Copying,
+        Some((f, _)) if f.done_files == f.files => Trace::Finished,
+        _ => Trace::Planned,
+    }
+}
+
 /// "1 file", "303 files".
 fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -285,6 +307,24 @@ mod tests {
         assert_eq!(notes(&s)[0], (Note::Bad("2 failed".into()), text("+252")));
         assert_eq!(phone_note(&s, "not in this sync"), Note::None);
         assert_eq!(phone_note(&Status::default(), "A"), Note::None);
+    }
+
+    #[test]
+    fn traces_move_only_while_data_flows() {
+        let folder = |rel: &str, files, done_files| Folder { rel: rel.into(), files, done_files, exists: true, ..Default::default() };
+        let folders = vec![folder("A", 2, 2), folder("B", 2, 1), folder("C", 2, 0)];
+        let traces = |s: &Status, checking| ["A", "B", "C"].map(|rel| trace(s, rel, checking));
+        use Trace::*;
+        let copying = Status { running: true, live: Some(1), folders: folders.clone(), ..real(Phase::Copying) };
+        assert_eq!(traces(&copying, false), [Finished, Copying, Planned]);
+        for phase in [Phase::Error, Phase::Stopped] {
+            assert_eq!(traces(&Status { folders: folders.clone(), ..real(phase) }, false), [Finished, Planned, Planned]);
+        }
+        assert_eq!(traces(&Status { running: true, ..real(Phase::Scanning) }, false), [Checking; 3]);
+        assert_eq!(traces(&real(Phase::Done), true), [Checking; 3]);
+        let estimated = Status { folders: vec![folder("A", 0, 0), folder("B", 2, 0)], ..estimate(Phase::Estimated, 2, 1) };
+        assert_eq!(traces(&estimated, false), [Finished, Planned, Planned]);
+        assert_eq!(traces(&Status::default(), false), [Planned; 3]);
     }
 
     #[test]

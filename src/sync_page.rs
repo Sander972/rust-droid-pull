@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, Hsla, Pixels, Role, SharedString, Transformation, Window, canvas, div, hsla, percentage, prelude::*, px, rgba};
+use gpui::{Animation, AnimationExt, AnyElement, Bounds, ClickEvent, ClipboardItem, Context, FontWeight, Hsla, Pixels, Role, SharedString, Transformation, Window, canvas, div, ease_out_quint, hsla, percentage, prelude::*, pulsating_between, px, rgba};
 use rust_droid_pull::readout::{self, Action, Hub, Note, Readout, View};
 use rust_droid_pull::storage;
 use rust_droid_pull::sync::{self, Phase, Status};
@@ -16,7 +16,8 @@ use rust_droid_pull::tree::{self, Row, Tick};
 use rust_droid_pull::udev;
 
 use crate::storage_page::ring_path;
-use crate::theme::{self, accent, button, dest_button, panel, t, tint, tnum};
+use crate::theme::{self, accent, button, dest_button, fade_in, panel, t, tint, tnum};
+use crate::wires::{Layout, Plan};
 use crate::{Link, Next, RustDroidPull};
 
 const BAND: f32 = 112.;
@@ -40,7 +41,7 @@ fn probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 
 /// The dot at the end of a row where the traces of `rels` start or end.
-fn port(side: Side, rels: Vec<String>, color: u32, ports: &Ports) -> impl IntoElement {
+fn port(side: Side, rels: Vec<String>, color: u32, live: bool, ports: &Ports) -> impl IntoElement {
     let ports = ports.clone();
     div()
         .relative()
@@ -50,8 +51,12 @@ fn port(side: Side, rels: Vec<String>, color: u32, ports: &Ports) -> impl IntoEl
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .bg(tint(color, 0.2))
+        .child(if live {
+            let pulse = Animation::new(Duration::from_millis(900)).repeat().with_easing(pulsating_between(0., 1.));
+            div().absolute().rounded_full().bg(tint(color, 0.28)).with_animation("pulse", pulse, |d, t| d.inset(px(-2. * t))).into_any_element()
+        } else {
+            div().absolute().inset_0().rounded_full().bg(tint(color, 0.2)).into_any_element()
+        })
         .child(div().size(px(8.)).rounded_full().bg(rgba(color)))
         .child(canvas(move |b, _, _| ports.borrow_mut().extend(rels.into_iter().map(|rel| ((side, rel), b))), |_, _, _, _| {}).absolute().size_full())
 }
@@ -82,8 +87,13 @@ fn chevron(name: &str, expandable: bool, open: bool, click: impl Fn(&ClickEvent,
         .on_click(click)
 }
 
+/// `id` is the side and the folder; [`appear`] fades the finished row in.
 fn row(id: String, depth: usize) -> gpui::Stateful<gpui::Div> {
     div().id(SharedString::from(id)).relative().flex_none().h(px(30.)).flex().items_center().gap(px(8.)).pl(px(4. + depth as f32 * 18.)).pr(px(10.)).rounded(px(6.))
+}
+
+fn appear(row: gpui::Stateful<gpui::Div>, side: &str, rel: &str) -> AnyElement {
+    fade_in(row, SharedString::from(format!("{side}-in:{rel}")), 200)
 }
 
 fn header() -> gpui::Div {
@@ -278,7 +288,7 @@ impl RustDroidPull {
         let tick = tree::tick(&self.settings.selection, &r.rel);
         let owner = ends.first().or_else(|| self.settings.selection.iter().find(|s| storage::covered(std::slice::from_ref(*s), &r.rel)));
         let color = owner.map_or(t().ink3, |rel| self.color_of(rel));
-        let mark = |color: u32| icon!("check").size(px(12.)).text_color(rgba(color));
+        let mark = |color: u32| icon!("check").text_color(rgba(color)).with_animation("mark", Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()), |d, t| d.size(px(12. * t)));
         let check = div()
             .id("tick")
             .role(Role::CheckBox)
@@ -302,15 +312,16 @@ impl RustDroidPull {
             _ => check.cursor_pointer().when(tick == Tick::Off, |d| d.hover(|s| s.border_color(rgba(t().ink)))).on_click(Self::on_folder(&r.rel, Self::tick_folder, cx)),
         };
         let expandable = self.children.get(&r.rel).is_none_or(|c| !c.is_empty());
-        row(format!("phone:{}", r.rel), r.depth)
+        let live = s.live.is_some_and(|i| ends.contains(&s.folders[i].rel));
+        let row = row(format!("phone:{}", r.rel), r.depth)
             .when(tick == Tick::On, |d| d.bg(tint(color, 0.13)))
             .when(tick != Tick::On, |d| d.hover(|s| s.bg(rgba(t().hover))))
             .child(chevron(&r.name, expandable, self.open.contains(&r.rel), Self::on_folder(&r.rel, Self::toggle_phone, cx)))
             .child(check)
             .child(div().id("name").flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name.clone()).when(expandable, |d| d.cursor_pointer().on_click(Self::on_folder(&r.rel, Self::toggle_phone, cx))))
             .when_some(ends.first().filter(|_| !checking), |d, rel| d.child(note(readout::phone_note(s, rel), color)))
-            .when(!ends.is_empty(), |d| d.child(port(Side::Phone, ends, color, &self.ports)))
-            .into_any_element()
+            .when(!ends.is_empty(), |d| d.child(port(Side::Phone, ends, color, live, &self.ports)));
+        appear(row, "phone", &r.rel)
     }
 
     /// One chip per phone, when there is a choice.
@@ -399,7 +410,7 @@ impl RustDroidPull {
                 .hover(|s| s.bg(rgba(t().hover)))
                 .child(icon!("undo").size(px(14.)).text_color(rgba(t().ink3)).group_hover("undo", |s| s.text_color(rgba(t().ink))))
         };
-        row(format!("pc:{rel}"), 0)
+        let row = row(format!("pc:{rel}"), 0)
             .hover(|s| s.bg(rgba(t().hover)))
             .child(chevron(name, expandable, self.pc_open.contains(rel), Self::on_folder(rel, Self::toggle_pc, cx)))
             .child(dest_button(("dest", i), &route.dest, !syncing).ml(px(-4.)).when(!syncing, |d| d.on_click(Self::on_folder(rel, |this, rel, cx| this.choose_dir(Some(rel.into()), cx), cx))))
@@ -407,12 +418,12 @@ impl RustDroidPull {
             .when(renamed, |d| d.child(div().flex_none().text_size(px(12.)).text_color(rgba(t().ink3)).child(format!("from {name}"))))
             .child(div().flex_1())
             .when(!checking, |d| d.child(note(readout::pc_note(s, rel), color)))
-            .child(port(Side::Pc, vec![rel.to_string()], color, &self.ports))
+            .child(port(Side::Pc, vec![rel.to_string()], color, live.is_some(), &self.ports))
             .when_some(live, |d, f| {
                 let done = f.done_bytes as f32 / f.bytes.max(1) as f32;
                 d.child(div().absolute().left(px(26.)).right(px(22.)).bottom(px(2.)).h(px(2.)).child(div().h_full().w(gpui::relative(done.clamp(0., 1.))).rounded_full().bg(tint(color, 0.85))))
-            })
-            .into_any_element()
+            });
+        appear(row, "pc", rel)
     }
 
     fn pc_panel(&self, s: &Status, checking: bool, cx: &mut Context<Self>) -> gpui::Div {
@@ -424,11 +435,11 @@ impl RustDroidPull {
             if self.pc_open.contains(&route.rel) {
                 rows.extend(tree::rows_under(&route.rel, 1, &self.pc_children, &self.pc_open).into_iter().map(|r| {
                     let expandable = self.pc_children.get(&r.rel).is_none_or(|c| !c.is_empty());
-                    row(format!("pc:{}", r.rel), r.depth)
+                    let row = row(format!("pc:{}", r.rel), r.depth)
                         .hover(|s| s.bg(rgba(t().hover)))
                         .child(chevron(&r.name, expandable, self.pc_open.contains(&r.rel), Self::on_folder(&r.rel, Self::toggle_pc, cx)))
-                        .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name))
-                        .into_any_element()
+                        .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name));
+                    appear(row, "pc", &r.rel)
                 }));
             }
         }
@@ -495,12 +506,28 @@ impl RustDroidPull {
         };
         let big = div().font_family(theme::DISPLAY).font_weight(FontWeight::MEDIUM).text_size(px(30.)).line_height(gpui::relative(1.1)).child(r.big.clone());
         let words = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .font_features(tnum())
             .child(div().flex().items_baseline().gap(px(8.)).whitespace_nowrap().child(big).when(!r.unit.is_empty(), |d| d.child(div().font_weight(FontWeight::MEDIUM).text_color(rgba(t().ink3)).child(r.unit))))
             .child(div().mt(px(6.)).flex().items_end().gap(px(12.)).text_color(rgba(t().ink3)).child(div().min_w_0().text_ellipsis().line_clamp(2).child(r.sub.clone())).when(r.details, |d| d.child(details())));
-        div().flex_none().h(px(BAND)).flex().items_center().gap(px(28.)).pl(px(32.)).pr(px(free)).bg(rgba(t().band)).border_y_1().border_color(rgba(t().line)).child(main).child(words)
+        div().flex_none().h(px(BAND)).flex().items_center().gap(px(28.)).pl(px(32.)).pr(px(free)).bg(rgba(t().band)).border_y_1().border_color(rgba(t().line)).child(main).child(
+            // A new state slides in; numbers that change within one do not.
+            words.with_animation(SharedString::from(format!("{:?} {:?}", r.hub, r.action)), Animation::new(Duration::from_millis(300)).with_easing(ease_out_quint()), |d, t| d.opacity(t).top(px(7. * (1. - t)))),
+        )
+    }
+
+    /// A ring that spreads from behind the hub: again and again while data arrives, once when all is done.
+    fn hub_pulse(&self, hub: Hub, s: &Status) -> Option<AnyElement> {
+        let animation = match hub {
+            Hub::Copying if self.speed.rate() != Some(0.) => Animation::new(Duration::from_millis(1100)).repeat(),
+            Hub::Done => Animation::new(Duration::from_millis(1400)),
+            _ => return None,
+        };
+        let color = s.live.map_or(t().accent_text, |i| self.color_of(&s.folders[i].rel));
+        let ease = ease_out_quint();
+        Some(div().absolute().rounded_full().with_animation(("hub-pulse", hub as u64), animation, move |d, t| d.inset(px(-22. * ease(t))).bg(tint(color, 0.3 * (1. - ease(t))))).into_any_element())
     }
 
     /// The circle where every trace meets: an arrow, a spinning arc, the speed with the progress around it, a percentage or a tick.
@@ -585,6 +612,16 @@ impl RustDroidPull {
         )
     }
 
+    /// The layer the traces are drawn on: over the panels and the band, under the hub. It takes no mouse events.
+    fn traces(&self, s: &Status, checking: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let plans: Vec<Plan> = self.settings.routes().into_iter().map(|r| Plan { color: self.color_of(&r.rel), state: readout::trace(s, &r.rel, checking), rel: r.rel }).collect();
+        let (ports, hub, phone, pc) = (self.ports.clone(), self.hub_bounds.clone(), self.phone_clip.clone(), self.pc_clip.clone());
+        let (wires, view, edge) = (self.wires.clone(), cx.weak_entity(), EDGE + self.panel_width);
+        let mb_per_s = self.speed.rate().map(|r| (r / 1e6) as f32);
+        // Everything is laid out before anything is painted, so the ports are known by now.
+        canvas(|_, _, _| {}, move |_, _, window, cx| wires.borrow_mut().paint(&plans, &Layout { ports, hub: hub.get(), clips: [phone.get(), pc.get()], edge }, mb_per_s, view, window, cx)).absolute().top_0().left_0().size_full()
+    }
+
     pub fn sync_page(&mut self, s: &Status, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         tree::assign_colors(&mut self.colors, &self.settings.selection, t().traces.len());
         self.ports.borrow_mut().clear();
@@ -603,6 +640,7 @@ impl RustDroidPull {
             .child(self.phone_panel(s, checking, cx))
             .child(self.band(&r, width - hub_x + HUB / 2. + 20., cx))
             .child(self.pc_panel(s, checking, cx))
-            .child(div().absolute().top(gpui::relative(0.5)).mt(px(-HUB / 2.)).left(px(hub_x - HUB / 2.)).child(self.hub(r.hub, s)))
+            .child(self.traces(s, checking, cx))
+            .child(div().absolute().top(gpui::relative(0.5)).mt(px(-HUB / 2.)).left(px(hub_x - HUB / 2.)).children(self.hub_pulse(r.hub, s)).child(self.hub(r.hub, s)))
     }
 }

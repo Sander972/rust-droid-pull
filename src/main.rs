@@ -6,8 +6,9 @@ mod theme;
 mod settings_page;
 mod storage_page;
 mod sync_page;
+mod wires;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ use rust_droid_pull::sync::{self, Phase, Shared};
 use storage_page::Confirm;
 use sync_page::Ports;
 use theme::{LINUX, t};
+use wires::Wires;
 
 /// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons.
 const ICONS: &str = "Segoe Fluent Icons";
@@ -88,6 +90,7 @@ struct RustDroidPull {
     phone_clip: Rc<Cell<Bounds<Pixels>>>,
     pc_clip: Rc<Cell<Bounds<Pixels>>>,
     speed: Speed,
+    wires: Rc<RefCell<Wires>>,
     /// The dialog with the failed files and the log is open.
     details: bool,
     list_error: Option<String>,
@@ -117,6 +120,7 @@ struct RustDroidPull {
     _poll: Task<()>,
     _watch: Task<()>,
     _appearance: Subscription,
+    _activation: Subscription,
 }
 
 /// settings.txt in the settings folder (%APPDATA%\RustDroidPull, on Linux ~/.config/RustDroidPull).
@@ -170,7 +174,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, pc_children: HashMap::new(), pc_open: HashSet::new(), colors: BTreeMap::new(), panel_width: 0., ports: Ports::default(), hub_bounds: Rc::default(), phone_clip: Rc::default(), pc_clip: Rc::default(), speed: Speed::default(), details: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, back: Page::Sync, focus, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, pc_children: HashMap::new(), pc_open: HashSet::new(), colors: BTreeMap::new(), panel_width: 0., ports: Ports::default(), hub_bounds: Rc::default(), phone_clip: Rc::default(), pc_clip: Rc::default(), speed: Speed::default(), wires: Rc::default(), details: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, back: Page::Sync, focus, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()), _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -707,7 +711,7 @@ impl Render for RustDroidPull {
             .flex()
             .flex_col()
             .child(titlebar)
-            .child(if self.page == Page::Storage { div().id("page").flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(page).into_any_element() } else { div().flex_1().min_h_0().child(page).into_any_element() })
+            .child(theme::fade_in(if self.page == Page::Storage { div().id("page").flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(page) } else { div().id("page").flex_1().min_h_0().child(page) }, ("page-in", self.page as u64), 250))
             .children(dialog)
             .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgba(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
     }

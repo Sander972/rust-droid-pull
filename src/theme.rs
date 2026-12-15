@@ -4,8 +4,9 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use gpui::{App, ElementId, FontFeatures, FontWeight, Hsla, Role, SharedString, div, prelude::*, px, rgba};
+use gpui::{Animation, AnimationExt, AnyElement, App, ElementId, FontFeatures, FontWeight, Hsla, Role, SharedString, Styled, div, ease_in_out, prelude::*, px, rgba};
 use rust_droid_pull::settings::Accent;
 
 /// Text font, and the display font for the app name, panel titles, the big number, the hub and the main button.
@@ -131,6 +132,11 @@ macro_rules! icon {
     ($name:literal) => {
         gpui::svg().data(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice()).flex_none()
     };
+}
+
+/// Fade an element in when it appears. The id must be its own among its siblings.
+pub fn fade_in(el: impl Styled + IntoElement + 'static, id: impl Into<ElementId>, ms: u64) -> AnyElement {
+    el.with_animation(id, Animation::new(Duration::from_millis(ms)).with_easing(ease_in_out), |d, t| d.opacity(t)).into_any_element()
 }
 
 /// The solid box everything readable sits on: the glass of the window is never behind text in a list.
