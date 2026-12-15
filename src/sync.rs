@@ -1,4 +1,4 @@
-//! One-way incremental copy of a phone folder into a PC folder: new or changed files (by size and mtime) are pulled, nothing is ever deleted or written on the phone.
+//! One-way incremental copy of phone folders, each into its own PC folder: new or changed files (by size and mtime) are pulled, nothing is ever deleted or written on the phone.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,6 +13,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::adb::{self, Conn, ConnectError, Result};
 use crate::paths;
 use crate::storage::ROOT;
+use crate::tree::{self, Route};
 
 pub const RETRIES: u32 = 3;
 /// How often and how far apart to try connecting when a run starts: about 14 s, since a phone that dropped off USB took up to 6 tries to come back.
@@ -40,6 +41,18 @@ pub enum Phase {
     Stopped,
 }
 
+/// What one ticked phone folder has to copy, and how far that is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folder {
+    pub rel: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub done_files: u64,
+    pub done_bytes: u64,
+    /// Whether its PC folder was there.
+    pub exists: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Status {
     pub running: bool,
@@ -61,9 +74,21 @@ pub struct Status {
     pub dry_run: bool,
     /// Measured weighted bytes per second of the copy, set at Done when copying took at least 5 s.
     pub rate: Option<f64>,
+    /// One per route, in the same order, filled after the scan.
+    pub folders: Vec<Folder>,
+    /// The folder being copied.
+    pub live: Option<usize>,
+    /// How long copying took, set at Done.
+    pub took: Option<Duration>,
 }
 
 impl Status {
+    /// `got` bytes of a file arrived; `base` is what was done before it, in total and in its folder.
+    fn copied(&mut self, folder: usize, base: (u64, u64), got: u64) {
+        self.done_bytes = base.0 + got;
+        self.folders[folder].done_bytes = base.1 + got;
+    }
+
     /// 0..=1, weighting each file by a fixed overhead on top of its bytes.
     pub fn progress(&self) -> f32 {
         let total = self.total_bytes + self.total_files * FILE_COST;
@@ -105,7 +130,7 @@ pub fn estimate(bytes: u64, files: u64, rate: f64) -> Duration {
 fn stopped(mut s: Status) -> Status {
     s.phase = Phase::Stopped;
     if !s.dry_run {
-        s.message = format!("Stopped. {} of {} files copied; Retry carries on.", s.done_files, s.total_files);
+        s.message = format!("Stopped. {} of {} files copied; Resume carries on.", s.done_files, s.total_files);
         let m = s.message.clone();
         s.log(m);
     }
@@ -178,10 +203,6 @@ async fn scan(conn: &mut Conn, dirs: &[String], excludes: &Gitignore, status: &S
     Ok(files)
 }
 
-pub fn local_path(pc_dir: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(pc_dir.to_path_buf(), |p, part| p.join(part))
-}
-
 /// A file needs pulling unless the PC copy has the same size and an mtime within 2 s (FAT/exFAT store 2 s steps).
 pub fn needs_pull(local: &Path, size: u64, mtime: i64) -> bool {
     let Ok(meta) = fs::metadata(local) else { return true };
@@ -189,8 +210,51 @@ pub fn needs_pull(local: &Path, size: u64, mtime: i64) -> bool {
     meta.len() != size || local_mtime.is_none_or(|t| (t - mtime).abs() > 2)
 }
 
+/// One file to copy; `folder` is the index of its route.
+#[derive(Debug)]
+struct Todo {
+    rel: String,
+    size: u64,
+    mtime: i64,
+    local: PathBuf,
+    folder: usize,
+}
+
+/// What is missing on the PC, folder by folder in the order of the routes.
+fn plan(files: &Remote, routes: &[Route]) -> (Vec<Todo>, Vec<Folder>) {
+    let mut todo = vec![];
+    let mut folders = vec![];
+    for (folder, route) in routes.iter().enumerate() {
+        let mut f = Folder { rel: route.rel.clone(), exists: route.dest.is_dir(), ..Default::default() };
+        let inside = format!("{}/", route.rel);
+        for (rel, &(size, mtime)) in files.range(inside.clone()..).take_while(|(rel, _)| rel.starts_with(&inside)) {
+            let local = tree::join(&route.dest, &rel[inside.len()..]);
+            if needs_pull(&local, size, mtime) {
+                f.files += 1;
+                f.bytes += size;
+                todo.push(Todo { rel: rel.clone(), size, mtime, local, folder });
+            }
+        }
+        folders.push(f);
+    }
+    (todo, folders)
+}
+
+fn unreachable(dest: &Path, why: &str) -> String {
+    format!("Cannot use {}: {why}. Connect the drive or pick another folder.", dest.display())
+}
+
+/// Create the PC folders of a sync, refusing routes that would overwrite each other's files.
+fn prepare(routes: &[Route]) -> Result<()> {
+    if let Some((a, b)) = tree::first_clash(routes) {
+        return Err(format!("{} and {} go to the same PC folder. Pick another one for either.", a.rel, b.rel));
+    }
+    routes.iter().try_for_each(|r| fs::create_dir_all(&r.dest).map_err(|e| unreachable(&r.dest, &e.to_string())))
+}
+
 /// Stream one file into `<name>.rdp-part`, then rename it into place and stamp the phone's mtime, so a broken transfer never leaves a half file that looks complete.
-async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, status: &Shared, base: u64) -> Result<()> {
+async fn pull_file(conn: &mut Conn, remote: &str, file: &Todo, status: &Shared, base: (u64, u64)) -> Result<()> {
+    let local = file.local.as_path();
     if let Some(parent) = local.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -198,7 +262,7 @@ async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, stat
     part_name.push(PART_SUFFIX);
     let part = local.with_file_name(part_name);
     let result = async {
-        let mut file = fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
+        let mut out = fs::File::create(&part).map_err(|e| format!("create {}: {e}", part.display()))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut session = libadb::sync::open(conn, &mut buf).await.map_err(|e| format!("sync: {e}"))?;
         session.recv_start(remote).await.map_err(|e| format!("read {remote}: {e}"))?;
@@ -207,13 +271,13 @@ async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, stat
             if stopping(status) {
                 return Err("stopped".into());
             }
-            file.write_all(chunk).map_err(|e| format!("write {}: {e}", part.display()))?;
+            out.write_all(chunk).map_err(|e| format!("write {}: {e}", part.display()))?;
             got += chunk.len() as u64;
-            with(status, |s| s.done_bytes = base + got);
+            with(status, |s| s.copied(file.folder, base, got));
         }
         session.quit().await.map_err(|e| format!("sync quit: {e}"))?;
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64)).map_err(|e| format!("set time: {e}"))?;
-        drop(file);
+        out.set_modified(UNIX_EPOCH + Duration::from_secs(file.mtime.max(0) as u64)).map_err(|e| format!("set time: {e}"))?;
+        drop(out);
         fs::rename(&part, local).map_err(|e| format!("rename to {}: {e}", local.display()))
     }
     .await;
@@ -225,10 +289,7 @@ async fn pull_file(conn: &mut Conn, remote: &str, local: &Path, mtime: i64, stat
 
 pub struct Job {
     pub serial: String,
-    /// Phone folders relative to /sdcard; each lands at the same path under `pc_dir`.
-    pub dirs: Vec<String>,
-    /// `None` only for a dry run: everything counts as new.
-    pub pc_dir: Option<PathBuf>,
+    pub routes: Vec<Route>,
     pub dry_run: bool,
 }
 
@@ -253,6 +314,7 @@ pub fn start(job: Job, status: Shared) -> bool {
                 s.log(format!("error: {e}"));
             }
             s.running = false;
+            s.live = None;
             s.current.clear();
         });
     });
@@ -287,27 +349,28 @@ async fn connect_patiently<T>(status: &Shared, tries: u32, wait: Duration, mut c
 }
 
 async fn run(job: &Job, status: &Shared) -> Result<()> {
-    let pc_dir = match &job.pc_dir {
-        Some(p) => p.as_path(),
-        None if job.dry_run => Path::new(""),
-        None => return Err("Choose a PC folder first.".into()),
-    };
+    // Before the phone is asked anything: a missing drive should not cost a scan.
+    if !job.dry_run {
+        prepare(&job.routes)?;
+    }
     with(status, |s| s.log(format!("Connecting to {}", job.serial)));
     let mut conn = connect_patiently(status, CONNECT_TRIES, CONNECT_WAIT, async || adb::connect(&job.serial).await).await?;
-    let n = job.dirs.len();
+    let dirs: Vec<String> = job.routes.iter().map(|r| r.rel.clone()).collect();
+    let n = dirs.len();
     let folders = format!("{n} folder{}", if n == 1 { "" } else { "s" });
     with(status, |s| {
         s.phase = Phase::Scanning;
         s.message = if job.dry_run { format!("Checking {folders}…") } else { format!("Scanning {folders} ...") };
-        s.log(format!("Scanning {}", job.dirs.iter().map(|d| format!("{ROOT}/{d}")).collect::<Vec<_>>().join(", ")));
+        s.log(format!("Scanning {}", dirs.iter().map(|d| format!("{ROOT}/{d}")).collect::<Vec<_>>().join(", ")));
     });
-    let files = scan(&mut conn, &job.dirs, &load_excludes(), status).await?;
-    let todo: Vec<(&String, &(u64, i64))> = files.iter().filter(|(rel, (size, mtime))| job.pc_dir.is_none() || needs_pull(&local_path(pc_dir, rel), *size, *mtime)).collect();
-    let total: u64 = todo.iter().map(|(_, (size, _))| size).sum();
+    let files = scan(&mut conn, &dirs, &load_excludes(), status).await?;
+    let (todo, folders) = plan(&files, &job.routes);
+    let total: u64 = todo.iter().map(|t| t.size).sum();
     with(status, |s| {
         s.log(format!("{} files on phone, {} new/changed ({:.1} MB)", files.len(), todo.len(), total as f64 / 1e6));
         s.total_files = todo.len() as u64;
         s.total_bytes = total;
+        s.folders = folders;
         s.message.clear();
     });
     if job.dry_run {
@@ -320,22 +383,29 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
     });
 
     let mut conn = Some(conn);
-    let mut done = 0u64;
-    for (rel, &(size, mtime)) in todo {
+    for file in &todo {
         if stopping(status) {
             return Err("stopped".into());
         }
+        let (rel, dest) = (&file.rel, &job.routes[file.folder].dest);
         let remote = format!("{ROOT}/{rel}");
-        let local = local_path(pc_dir, rel);
-        with(status, |s| s.current = remote.clone());
+        let base = with(status, |s| {
+            s.current = remote.clone();
+            s.live = Some(file.folder);
+            (s.done_bytes, s.folders[file.folder].done_bytes)
+        });
         for attempt in 1..=RETRIES {
             let result = match conn.as_mut() {
-                Some(c) => pull_file(c, &remote, &local, mtime, status, done).await,
+                Some(c) => pull_file(c, &remote, file, status, base).await,
                 None => Err("phone not connected".into()),
             };
             let Err(e) = result else { break };
             if stopping(status) {
                 return Err(e);
+            }
+            // Its folder was there when the sync began: the drive is gone, and every other file would fail the same way.
+            if !dest.is_dir() {
+                return Err(unreachable(dest, "the folder is gone"));
             }
             with(status, |s| s.log(format!("attempt {attempt}/{RETRIES} failed: {rel}: {e}")));
             if attempt == RETRIES {
@@ -353,14 +423,15 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
         if conn.is_none() {
             return Err("Lost the phone. Reconnect it and press Retry: files already copied are skipped.".into());
         }
-        done += size;
         with(status, |s| {
-            s.done_bytes = done;
+            s.copied(file.folder, base, file.size);
             s.done_files += 1;
+            s.folders[file.folder].done_files += 1;
         });
     }
     with(status, |s| {
-        let secs = s.started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        s.took = s.started.map(|t| t.elapsed());
+        let secs = s.took.unwrap_or_default().as_secs_f64();
         s.rate = (secs >= 5.0).then(|| (s.done_bytes + s.done_files * FILE_COST) as f64 / secs);
         s.phase = Phase::Done;
         s.message = format!("Done. {} copied, {} failed.", s.total_files - s.failed.len() as u64, s.failed.len());
@@ -413,7 +484,7 @@ mod tests {
         let s = Status { dry_run: true, ..Default::default() };
         assert_eq!(stopped(s).message, "");
         let s = Status { total_files: 4, done_files: 1, ..Default::default() };
-        assert_eq!(stopped(s).message, "Stopped. 1 of 4 files copied; Retry carries on.");
+        assert_eq!(stopped(s).message, "Stopped. 1 of 4 files copied; Resume carries on.");
     }
 
     #[test]
@@ -437,7 +508,66 @@ mod tests {
         assert_eq!(s.progress(), 0.0);
         s.done_files = 1;
         assert_eq!(s.progress(), 0.5, "tiny files still move the bar");
-        assert_eq!(local_path(Path::new("D:/x"), "a/b c.jpg"), Path::new("D:/x").join("a").join("b c.jpg"));
+    }
+
+    /// An empty folder for one test.
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rdp-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn route(rel: &str, dest: PathBuf) -> Route {
+        Route { rel: rel.into(), dest }
+    }
+
+    #[test]
+    fn todo_is_split_by_folder() {
+        let pc = temp("plan");
+        let routes = [route("A", pc.join("photos")), route("A-b", pc.join("nowhere"))];
+        fs::create_dir_all(pc.join("photos").join("sub")).unwrap();
+        let f = fs::File::create(pc.join("photos").join("sub").join("have.jpg")).unwrap();
+        f.set_len(3).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+        drop(f);
+        // "A-b/…" sorts before "A/…": the folders must not mix or swap.
+        let files: Remote = [("A/sub/have.jpg", 3), ("A/sub/new.jpg", 10), ("A/z.jpg", 20), ("A-b/c.jpg", 5)].into_iter().map(|(rel, size)| (rel.to_string(), (size, 1_700_000_000))).collect();
+        let (todo, folders) = plan(&files, &routes);
+        let got: Vec<_> = todo.iter().map(|t| (t.rel.as_str(), t.size, t.local.clone(), t.folder)).collect();
+        assert_eq!(got, [("A/sub/new.jpg", 10, pc.join("photos").join("sub").join("new.jpg"), 0), ("A/z.jpg", 20, pc.join("photos").join("z.jpg"), 0), ("A-b/c.jpg", 5, pc.join("nowhere").join("c.jpg"), 1)]);
+        assert_eq!(folders, [Folder { rel: "A".into(), files: 2, bytes: 30, exists: true, ..Default::default() }, Folder { rel: "A-b".into(), files: 1, bytes: 5, exists: false, ..Default::default() }]);
+        assert!(!pc.join("nowhere").exists(), "planning never creates folders");
+        fs::remove_dir_all(pc).unwrap();
+    }
+
+    #[test]
+    fn missing_drive_stops_the_sync() {
+        let pc = temp("drive");
+        fs::write(pc.join("file"), "").unwrap();
+        let dest = pc.join("file").join("DCIM"); // cannot be created on any system, like a folder on a missing drive
+        let e = prepare(&[route("A", pc.join("ok")), route("DCIM", dest.clone())]).unwrap_err();
+        assert!(e.contains(&dest.display().to_string()) && e.contains("Connect the drive or pick another folder"), "{e}");
+        assert!(prepare(&[route("A", pc.join("new").join("ok"))]).is_ok() && pc.join("new").join("ok").is_dir());
+        fs::remove_dir_all(pc).unwrap();
+    }
+
+    #[test]
+    fn engine_refuses_clashing_routes() {
+        let pc = temp("clash");
+        let e = prepare(&[route("DCIM", pc.join("x")), route("Movies", pc.join("x"))]).unwrap_err();
+        assert!(e.contains("DCIM") && e.contains("Movies"), "{e}");
+        assert!(!pc.join("x").exists());
+        fs::remove_dir_all(pc).unwrap();
+    }
+
+    #[test]
+    fn copied_bytes_count_for_the_folder_too() {
+        let mut s = Status { folders: vec![Folder::default(), Folder { bytes: 50, ..Default::default() }], ..Default::default() };
+        s.copied(1, (100, 20), 7);
+        assert_eq!((s.done_bytes, s.folders[1].done_bytes, s.folders[0].done_bytes), (107, 27, 0));
+        s.copied(1, (100, 20), 3);
+        assert_eq!((s.done_bytes, s.folders[1].done_bytes), (103, 23), "a retried file starts over");
     }
 
     /// Runs `connect_patiently` on scripted attempts: what it returned and how many attempts it made.

@@ -234,7 +234,7 @@ impl RustDroidPull {
         if self.settings.selection.is_empty() {
             *self.status.lock().unwrap() = sync::Status::default();
         } else {
-            sync::start(sync::Job { serial, dirs: self.settings.selection.clone(), pc_dir: Some(self.settings.root.clone()), dry_run: true }, self.status.clone());
+            sync::start(sync::Job { serial, routes: self.settings.routes(), dry_run: true }, self.status.clone());
         }
         cx.notify();
     }
@@ -554,9 +554,9 @@ impl RustDroidPull {
         let items = self.trash.clone();
         let size = items.iter().filter_map(|p| tree.find(p)).map(|n| n.size).sum();
         self.confirm = Some(Confirm { items: items.clone(), size, backup: None });
-        let (selection, pc_dir) = (self.settings.selection.clone(), Some(self.settings.root.clone()));
+        let routes = self.settings.routes();
         cx.spawn(async move |this, cx| {
-            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &selection, pc_dir.as_deref()) }).await;
+            let backup = cx.background_spawn(async move { storage::backup(&tree, &items, &routes) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(c) = this.confirm.as_mut() {
                     c.backup = Some(backup);
@@ -590,7 +590,7 @@ impl RustDroidPull {
                 .flex_col()
                 .gap_1()
                 .text_color(rgba(t().warn))
-                .child(format!("{} of {} files ({}) are only on the phone, not in the PC folder of the Sync page:", b.missing, b.files, human(b.missing_bytes)))
+                .child(format!("{} of {} files ({}) are only on the phone, not in their PC folder on the Sync page:", b.missing, b.files, human(b.missing_bytes)))
                 .children(b.examples.iter().map(|e| div().pl_3().text_sm().whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(e.clone())))
                 .when(b.missing > b.examples.len() as u64, |d| d.child(div().pl_3().text_sm().child("…"))),
         };
@@ -922,7 +922,7 @@ impl RustDroidPull {
         if self.settings.selection.is_empty() {
             return;
         }
-        sync::start(sync::Job { serial, dirs: self.settings.selection.clone(), pc_dir: Some(self.settings.root.clone()), dry_run: false }, self.status.clone());
+        sync::start(sync::Job { serial, routes: self.settings.routes(), dry_run: false }, self.status.clone());
         cx.notify();
     }
 
