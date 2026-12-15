@@ -2,9 +2,10 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::path::Path;
 use std::sync::Arc;
 
-use gpui::{App, FontFeatures, FontWeight, Hsla, Role, SharedString, div, prelude::*, px, rgba};
+use gpui::{App, ElementId, FontFeatures, FontWeight, Hsla, Role, SharedString, div, prelude::*, px, rgba};
 use rust_droid_pull::settings::Accent;
 
 /// Text font, and the display font for the app name, panel titles, the big number, the hub and the main button.
@@ -135,6 +136,51 @@ macro_rules! icon {
 /// The solid box everything readable sits on: the glass of the window is never behind text in a list.
 pub fn panel() -> gpui::Div {
     div().flex().flex_col().rounded(px(10.)).border_1().border_color(rgba(t().line)).bg(rgba(t().panel))
+}
+
+/// The fill of an accent, whatever the current one is.
+pub fn accent_of(accent: Accent) -> u32 {
+    theme(true, accent).accent
+}
+
+/// A PC folder with the folder icon: one button that opens the folder dialog.
+pub fn dest_button(id: impl Into<ElementId>, path: &Path, enabled: bool) -> gpui::Stateful<gpui::Div> {
+    let full = path.display().to_string();
+    let last = path.file_name().map_or_else(|| full.clone(), |n| n.to_string_lossy().into_owned());
+    let parent = full.strip_suffix(&last).unwrap_or_default().to_string();
+    let id: ElementId = id.into();
+    let group = SharedString::from(format!("dest-{id}"));
+    div()
+        .id(id)
+        .group(group.clone())
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{full}. Change folder")))
+        .flex()
+        .items_center()
+        .min_w_0()
+        .h(px(24.))
+        .pl(px(6.))
+        .pr(px(3.))
+        .rounded(px(6.))
+        .whitespace_nowrap()
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(t().hover))))
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(rgba(t().ink3)).child(parent))
+        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(last))
+        .child(
+            div()
+                .flex_none()
+                .ml(px(8.))
+                .w(px(24.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .bg(rgba(t().hover))
+                .when(enabled, |d| d.group_hover(group.clone(), |s| s.bg(rgba(t().accent))))
+                .when(!enabled, |d| d.opacity(0.35))
+                .child(icon!("folder-open").size(px(14.)).text_color(rgba(t().ink2)).when(enabled, |d| d.group_hover(group, |s| s.text_color(rgba(t().on_accent))))),
+        )
 }
 
 /// A neutral (outline) button; `accent` gives it the colour of what it does.

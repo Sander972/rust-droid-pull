@@ -4,6 +4,7 @@
 #[allow(dead_code)]
 #[macro_use]
 mod theme;
+mod settings_page;
 mod storage_page;
 
 use std::cell::Cell;
@@ -14,9 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, Hsla, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Role, SharedString, Subscription, Task, WindowAppearance, WindowBackgroundAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgba, size};
+use gpui::{App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Decorations, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseMoveEvent, ResizeEdge, Tiling, WindowDecorations, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Role, SharedString, Subscription, Task, Toggled, WindowAppearance, WindowBackgroundAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgba, size};
 use rust_droid_pull::adb::{self, Phone};
 use rust_droid_pull::paths;
+use rust_droid_pull::readout::clock;
 use rust_droid_pull::settings::{self, Mode, Settings};
 use rust_droid_pull::storage::{self, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
@@ -24,7 +26,7 @@ use rust_droid_pull::{tree, udev};
 use storage_page::{Confirm, human};
 use theme::{LINUX, accent, button, divider, label, label_text, section, t};
 
-/// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons and the theme switch.
+/// Glyphs of the Segoe Fluent Icons font (Windows 11) for the caption buttons.
 const ICONS: &str = "Segoe Fluent Icons";
 /// Connection state shown in the title-row badge. While `check` runs it reads as "Connecting", or "Accept the prompt" once the phone shows its USB debugging dialog.
 #[derive(Clone, PartialEq)]
@@ -42,6 +44,7 @@ enum Link {
 enum Page {
     Sync,
     Storage,
+    Settings,
 }
 
 type BadgeAction = fn(&mut RustDroidPull, &mut Context<RustDroidPull>);
@@ -67,8 +70,6 @@ struct RustDroidPull {
     settings: Settings,
     /// Why the last settings change was refused.
     refused: Option<String>,
-    /// The folder dialog could not open.
-    pick_failed: bool,
     /// Listed phone folders (relative to /sdcard, `""` = /sdcard) → their subfolder names.
     children: HashMap<String, Vec<String>>,
     /// Folders expanded in the tree.
@@ -80,6 +81,10 @@ struct RustDroidPull {
     next: Option<Next>,
     status: Shared,
     page: Page,
+    /// The page the gear goes back to.
+    back: Page,
+    /// Keeps the keyboard on the window, for Escape.
+    focus: FocusHandle,
     scan: SharedScan,
     /// Folder names from /sdcard down to the folder the chart shows.
     zoom: Vec<String>,
@@ -111,6 +116,9 @@ impl RustDroidPull {
         let saved = settings_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let settings = Settings::parse(&saved, settings::defaults());
         window.set_background_appearance(background(&settings));
+        cx.set_reduce_motion(!settings.motion);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         // Redraw while a sync runs; the engine works on its own thread and only writes the shared status.
         let poll = cx.spawn(async move |this, cx| {
             // One more redraw after a sync or scan stops, so the end state shows.
@@ -145,7 +153,7 @@ impl RustDroidPull {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         });
-        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, pick_failed: false, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
+        Self { phones: vec![], phone: 0, link: Link::Searching, check: None, prompted: Arc::default(), stopping_adb: false, copied: false, settings, refused: None, children: HashMap::new(), open: HashSet::new(), expand: vec![], listing: false, list_error: None, next: None, status: Arc::new(Mutex::new(sync::Status::default())), page: Page::Sync, back: Page::Sync, focus, scan: SharedScan::default(), zoom: vec![], chart_bounds: Rc::default(), trash: vec![], confirm: None, deletion: SharedDeletion::default(), shown_running: false, mono: mono_font(cx), title_press: Rc::default(), icon: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon.png").to_vec())), _poll: poll, _watch: watch, _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()) }
     }
 
     fn save(&self) {
@@ -179,6 +187,26 @@ impl RustDroidPull {
     fn locked(&self) -> bool {
         let s = self.status.lock().unwrap();
         (s.running && !s.dry_run) || self.scan.lock().unwrap().running || self.deletion.lock().unwrap().running
+    }
+
+    /// Whether a real sync runs: nothing it uses may change.
+    fn syncing(&self) -> bool {
+        let s = self.status.lock().unwrap();
+        s.running && !s.dry_run
+    }
+
+    /// Show a page; a refusal shown on the old one is done with.
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != Page::Settings {
+            self.back = self.page;
+        }
+        self.page = page;
+        self.refused = None;
+        cx.notify();
+    }
+
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.go(if self.page == Page::Settings { self.back } else { Page::Settings }, cx);
     }
 
     /// Start the next queued USB job once the phone is free: folder listings first, then a requested sync, then a due estimate.
@@ -398,34 +426,34 @@ impl RustDroidPull {
         }
     }
 
-    /// What the app is doing now, for the title bar and the bar under it: text, fraction done (`None` = unknown, the bar sweeps) and colour.
-    fn activity(&self, s: &sync::Status) -> Option<(String, Option<f32>, u32)> {
+    /// What the app is doing now, for the title bar of the pages that do not show it themselves.
+    fn activity(&self, s: &sync::Status) -> Option<String> {
         let del = self.deletion.lock().unwrap();
         if del.running {
-            return Some((format!("Deleting {} of {}", (del.done + 1).min(del.total), del.total), Some(del.done as f32 / del.total.max(1) as f32), t().bad));
+            return Some(format!("Deleting {} of {}", (del.done + 1).min(del.total), del.total));
         }
-        drop(del);
         let scan = self.scan.lock().unwrap();
         if scan.running {
-            let text = if scan.tree.is_none() { "Measuring the phone…".into() } else { format!("Measuring folders · {} done", scan.folders) };
-            return Some((text, None, t().accent_text));
+            return Some(if scan.tree.is_none() { "Measuring the phone…".into() } else { format!("Measuring folders · {} done", scan.folders) });
         }
-        drop(scan);
         if s.running {
-            return Some(if s.phase == Phase::Copying {
-                let left = s.eta().map_or_else(|| " · estimating time".into(), |e| format!(" · {} left", dur(e)));
-                (format!("Copying {} / {} files{left}", s.done_files, s.total_files), Some(s.progress()), t().accent_text)
-            } else {
-                (if s.message.is_empty() { "Connecting…".into() } else { s.message.clone() }, None, t().accent_text)
+            return Some(match s.eta() {
+                Some(left) => format!("Copying · {} left", clock(left)),
+                None if s.phase == Phase::Copying => "Copying…".into(),
+                None if s.message.is_empty() => "Connecting…".into(),
+                None => s.message.clone(),
             });
         }
         if self.listing {
-            return Some(("Loading folders…".into(), None, t().accent_text));
+            return Some("Loading folders…".into());
         }
-        if self.stopping_adb || (self.check.is_some() && !self.blocked()) {
-            return Some((if self.stopping_adb { "Stopping the adb server…" } else { "Connecting…" }.into(), None, t().ink3));
+        if self.stopping_adb {
+            return Some("Stopping the adb server…".into());
         }
-        None
+        if self.check.is_some() && !self.blocked() {
+            return Some("Connecting…".into());
+        }
+        (s.phase == Phase::Done).then(|| if s.failed.is_empty() { "Sync done".into() } else { "Sync done, some files failed".into() })
     }
 
     /// List the subfolders of `rel` (relative to /sdcard) into the tree; hidden folders are left out, since the sync skips them anyway.
@@ -462,19 +490,27 @@ impl RustDroidPull {
         cx.notify();
     }
 
-    fn choose_pc_dir(&mut self, cx: &mut Context<Self>) {
+    /// Ask for the PC folder of one phone folder, or for the default one.
+    fn choose_dir(&mut self, rel: Option<String>, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Copy phone files into this folder".into()) });
         cx.spawn(async move |this, cx| {
             let Ok(answer) = rx.await else { return };
             let _ = this.update(cx, |this, cx| {
-                this.pick_failed = answer.is_err();
-                if let Ok(Some(mut paths)) = answer
-                    && let Some(path) = paths.pop()
-                {
-                    let changed = this.settings.changed(|s| s.root = path);
-                    if this.apply(changed) {
-                        this.schedule_estimate();
+                match answer {
+                    Ok(paths) => {
+                        // A sync may have started while the dialog was open.
+                        if let Some(path) = paths.and_then(|mut p| p.pop()).filter(|_| !this.syncing()) {
+                            let changed = this.settings.changed(|s| match rel {
+                                Some(rel) => drop(s.dests.insert(rel, path)),
+                                None => s.root = path,
+                            });
+                            if this.apply(changed) {
+                                this.schedule_estimate();
+                            }
+                        }
                     }
+                    // Without a portal Linux has no folder dialog, and the button would seem dead.
+                    Err(_) => this.refused = Some(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." }.into()),
                 }
                 cx.notify();
             });
@@ -598,6 +634,229 @@ impl RustDroidPull {
             .when_some(self.list_error.clone(), |d, e| d.child(div().px_3().py_1().text_color(rgba(t().bad)).child(e)))
             .children(rows)
     }
+
+    /// The bar at the top: name, pages, what runs, Settings and the window buttons.
+    fn titlebar(&self, s: &sync::Status, own_frame: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = |id: &'static str, text: &'static str, page: Page| {
+            let on = self.page == page;
+            div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(text)
+                .aria_selected(on)
+                .relative()
+                .h_full()
+                .flex()
+                .items_center()
+                .px(px(12.))
+                .cursor_pointer()
+                .text_color(rgba(if on { t().ink } else { t().ink2 }))
+                .hover(|st| st.text_color(rgba(t().ink)))
+                .child(text)
+                .when(on, |d| d.child(div().absolute().left(px(12.)).right(px(12.)).bottom(px(7.)).h(px(2.)).rounded_full().bg(rgba(t().accent_text))))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(page, cx)))
+        };
+        let caption = |id: &'static str, glyph: &'static str, svg: gpui::Svg, area: WindowControlArea| {
+            let close = area == WindowControlArea::Close;
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(ICONS)
+                .text_size(px(10.))
+                .text_color(rgba(t().ink2))
+                .window_control_area(area)
+                .hover(move |st| if close { st.bg(rgba(0xc42b1cff)).text_color(rgba(0xffffffff)) } else { st.bg(rgba(t().hover)) })
+                .when(!LINUX, |d| d.child(glyph))
+                // An SVG does not inherit the text colour, so it follows the button's hover through the group.
+                .when(LINUX, |d| {
+                    d.group(id).child(svg.size(px(14.)).text_color(rgba(t().ink2)).group_hover(id, move |st| if close { st.text_color(rgba(0xffffffff)) } else { st })).on_click(move |_: &ClickEvent, window, _| match area {
+                        WindowControlArea::Min => window.minimize_window(),
+                        WindowControlArea::Max => window.zoom_window(),
+                        _ => window.remove_window(),
+                    })
+                })
+        };
+        let set = self.page == Page::Settings;
+        let gear = div()
+            .id("gear")
+            .group("gear")
+            .role(Role::Button)
+            .aria_label("Settings")
+            .aria_toggled(if set { Toggled::True } else { Toggled::False })
+            .w(px(46.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|st| st.bg(rgba(t().hover)))
+            .child(icon!("gear").size(px(16.)).text_color(rgba(if set { t().accent_text } else { t().ink2 })))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx)));
+        let activity = self.activity(s).filter(|_| self.page != Page::Sync);
+        let maximized = window.is_maximized();
+        // Only the parts without a click action are drag areas: GPUI hands Windows the first control area under the mouse, so a drag area over a tab would take its clicks.
+        div()
+            .flex_none()
+            .h(px(40.))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(rgba(t().line))
+            .child(drag_area(div().h_full().flex().items_center().gap(px(10.)).pl(px(14.)).pr(px(18.)), &self.title_press).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_family(theme::DISPLAY).font_weight(FontWeight::MEDIUM).text_size(px(12.)).child("RustDroidPull")))
+            .child(tab("tab-sync", "Sync", Page::Sync))
+            .child(tab("tab-storage", "Storage", Page::Storage))
+            .child(drag_area(div().flex_1().min_w_0().h_full().flex().items_center().justify_end().px(px(12.)), &self.title_press).children(activity.map(|text| div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).text_color(rgba(t().ink2)).font_features(theme::tnum()).whitespace_nowrap().overflow_hidden().text_ellipsis().child(text))))
+            .child(gear)
+            .when(own_frame, |d| {
+                d.child(caption("minimize", "\u{E921}", icon!("minimize"), WindowControlArea::Min))
+                    .child(caption("maximize", if maximized { "\u{E923}" } else { "\u{E922}" }, if maximized { icon!("restore") } else { icon!("maximize") }, WindowControlArea::Max))
+                    .child(caption("close", "\u{E8BB}", icon!("close"), WindowControlArea::Close))
+            })
+    }
+
+    /// Replaced by the new Sync page in the next commit.
+    fn sync_page(&mut self, s: &sync::Status, cx: &mut Context<Self>) -> gpui::Div {
+        let running = s.running;
+        let estimated = s.phase == Phase::Estimated;
+        // An estimate shows numbers only once it has them.
+        let blank = s.phase == Phase::Idle || (s.dry_run && !estimated);
+        let message = match (estimated, s.total_files) {
+            (true, 0) => "Up to date".to_string(),
+            (true, n) => format!("Ready: {n} new or changed file{}", if n == 1 { "" } else { "s" }),
+            _ => s.message.clone(),
+        };
+        let copying = running && !s.dry_run;
+        let locked = self.locked();
+        // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
+        let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && !self.settings.selection.is_empty();
+        let (badge_text, badge_color, badge_action) = self.badge();
+        let status = div().id("connection").flex().items_center().gap_2().child(div().flex_none().size(px(8.)).rounded_full().bg(rgba(badge_color))).child(badge_text).when_some(badge_action, |d, action| d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
+        let phones = div().flex().flex_wrap().gap_2().children(self.phones.iter().enumerate().map(|(i, p)| {
+            let selected = i == self.phone;
+            div()
+                .id(("phone", i))
+                .role(Role::Button)
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(rgba(if selected { t().accent_text } else { t().line }))
+                .when(!running, |d| d.cursor_pointer())
+                .child(p.label.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.running() && this.phone != i {
+                        this.phone = i;
+                        this.clear_tree();
+                        this.reset_scan();
+                        this.link = Link::Searching;
+                        this.check_connection(cx);
+                    }
+                }))
+        }));
+
+        let progress = s.progress().clamp(0.0, 1.0);
+        let pc_text = self.settings.root.display().to_string();
+        let folder_tree = if self.blocked() { self.usb_access_panel(cx).into_any_element() } else { self.folder_tree(locked, cx).into_any_element() };
+        let n = self.settings.selection.len();
+        let example = paths::show(self.settings.selection.first().map_or("DCIM/Camera", |r| r));
+        let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
+        div().flex().flex_col().gap_5().child(status).child(
+                        section()
+                            // The title bar names the connected phone, so the picker only shows when there is a choice.
+                            .when(self.phones.len() > 1, |d| d.child(label("Phone")).child(phones))
+                            .when(self.phones.is_empty(), |d| d.child(div().text_color(rgba(t().ink3)).child("Connect a phone with USB debugging enabled.")))
+                            .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgba(t().bad)).child(e)))
+                            .child(heading("Phone folders", t().accent_text))
+                            .child(folder_tree)
+                            .when(!self.blocked(), |d| d.child(label_text(tree_hint)))
+                            .child(heading("PC folder", t().accent_text).pt_2())
+                            .child(div().flex().gap_2().child(field(pc_text)).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if !this.locked() {
+                                    this.choose_dir(None, cx)
+                                }
+                            }))))
+                            .when_some(self.refused.clone(), |d, why| d.child(div().text_sm().text_color(rgba(t().warn)).child(why)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .pt_2()
+                                    .child(if copying {
+                                        button("stop-sync", "Stop", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            sync::stop(&this.status);
+                                            cx.notify();
+                                        }))
+                                    } else {
+                                        accent(button("sync", "Sync to PC", can_sync), t().accent, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            if this.link == Link::Connected && this.check.is_none() {
+                                                this.request_sync();
+                                                cx.notify();
+                                            }
+                                        }))
+                                    })
+                                    .when(!running && !s.dry_run && (!s.failed.is_empty() || matches!(s.phase, Phase::Error | Phase::Stopped)), |d| {
+                                        // Sync is incremental, so retrying is just syncing again: only what is still missing gets copied.
+                                        d.child(button("retry", "Retry", can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            if this.link == Link::Connected && this.check.is_none() {
+                                                this.request_sync();
+                                                cx.notify();
+                                            }
+                                        })))
+                                    })
+                                    .child(div().flex_1().min_w_0().text_sm().text_color(rgba(t().ink3)).child("One-way: copies new and changed files from the phone. Nothing on the phone is changed or deleted.")),
+                            ),
+                    ).child(divider()).child(                        section()
+                            .child(
+                                div()
+                                    .id("progress")
+                                    .role(Role::ProgressIndicator)
+                                    .aria_label(SharedString::from(format!("{:.0}%", progress * 100.0)))
+                                    .h(px(12.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(rgba(t().hover))
+                                    .overflow_hidden()
+                                    .child(div().h_full().w(gpui::relative(progress)).bg(rgba(t().accent_text))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_4()
+                                    .child(stat("Files", if blank { "–".into() } else if estimated { s.total_files.to_string() } else { format!("{} / {}", s.done_files, s.total_files) }))
+                                    .child(stat("Data", if blank { "–".into() } else if estimated { human(s.total_bytes) } else { format!("{} / {}", mb(s.done_bytes as f64), mb(s.total_bytes as f64)) }))
+                                    .child(stat("Speed", s.speed().map(|v| format!("{}/s", mb(v))).unwrap_or_else(|| "–".into())))
+                                    .child(stat("ETA", match (s.eta(), s.phase) {
+                                        (Some(eta), _) => dur(eta),
+                                        (None, Phase::Done) => "done".into(),
+                                        (None, Phase::Estimated) => format!("~{}", dur(sync::estimate(s.total_bytes, s.total_files, self.settings.rate.unwrap_or(sync::DEFAULT_RATE)))),
+                                        _ => "–".into(),
+                                    })),
+                            )
+                            .when(!s.current.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("⇣ {}", s.current))))
+                            .when(!message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgba(if s.phase == Phase::Error { t().bad } else { t().ink3 }))).child(message)))
+                            .when(!s.failed.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().bad)).child(format!("Failed after {} attempts ({}): {}", sync::RETRIES, s.failed.len(), s.failed.join(", ")))))
+                            .when(!s.log.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("log")
+                                        .flex()
+                                        .flex_col()
+                                        .max_h(px(180.))
+                                        .overflow_y_scroll()
+                                        .p_2()
+                                        .rounded_md()
+                                        .bg(rgba(t().hover))
+                                        .text_xs()
+                                        .font_family(self.mono.clone())
+                                        .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
+                                )
+                            }),)
+    }
 }
 
 /// The fixed-width font to use. GPUI does not know the generic name "monospace", so on Linux take the first common one that is installed.
@@ -718,181 +977,28 @@ impl Render for RustDroidPull {
             self.save();
         }
         self.shown_running = running;
-        let estimated = s.phase == Phase::Estimated;
-        // An estimate shows numbers only once it has them.
-        let blank = s.phase == Phase::Idle || (s.dry_run && !estimated);
-        let message = match (estimated, s.total_files) {
-            (true, 0) => "Up to date".to_string(),
-            (true, n) => format!("Ready: {n} new or changed file{}", if n == 1 { "" } else { "s" }),
-            _ => s.message.clone(),
-        };
         let can_use_phone = !self.busy() && self.link == Link::Connected;
-        let copying = running && !s.dry_run;
-        let locked = self.locked();
-        // During an estimate Sync stays available: it stops the estimate and starts once the phone is free.
-        let can_sync = !locked && self.link == Link::Connected && self.check.is_none() && !self.settings.selection.is_empty();
-        let (badge_text, badge_color, badge_action) = self.badge();
-        let activity = self.activity(&s);
-        let storage_page = (self.page == Page::Storage).then(|| self.storage_page(can_use_phone, cx));
-        let tab = |id: &'static str, text: &'static str, page: Page, color: u32| {
-            let on = self.page == page;
-            div()
-                .id(id)
-                .role(Role::Tab)
-                .aria_label(text)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .when(on, |d| d.bg(rgba(t().hover)).text_color(rgba(color)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgba(t().ink3)).hover(|st| st.text_color(rgba(t().ink))))
-                .child(text)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.page = page;
-                    cx.notify();
-                }))
-        };
-        // Only the parts without a click action are drag areas: GPUI hands Windows the first control area under the mouse, so a drag area over a tab would take its clicks.
-        let drag = || drag_area(div().flex_1().h_full(), &self.title_press);
-        let status = div()
-            .id("connection")
-            .role(if badge_action.is_some() { Role::Button } else { Role::Status })
-            .aria_label(SharedString::from(badge_text.clone()))
-            .flex_none()
-            .max_w(px(420.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_0p5()
-            .rounded_full()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .text_sm()
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgba(badge_color)))
-            .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().child(badge_text))
-            .when(badge_action.is_none(), |d| drag_area(d, &self.title_press))
-            .when_some(badge_action, |d, action| d.border_color(rgba(badge_color)).cursor_pointer().hover(|st| st.bg(rgba(t().hover))).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx))));
-        let theme_button = |id: &'static str, glyph: &'static str, svg: gpui::Svg, name: &'static str, mode: Mode| {
-            let on = self.settings.mode == mode;
-            div()
-                .id(id)
-                .role(Role::RadioButton)
-                .aria_label(name)
-                .aria_selected(on)
-                .w(px(28.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .font_family(ICONS)
-                .text_xs()
-                .cursor_pointer()
-                .when(on, |d| d.bg(rgba(t().hover)).text_color(rgba(t().ink)))
-                .when(!on, |d| d.text_color(rgba(t().ink3)).hover(|st| st.text_color(rgba(t().ink))))
-                .when(!LINUX, |d| d.child(glyph))
-                // An SVG does not inherit the text colour, so it follows the button's hover through the group.
-                .when(LINUX, |d| d.group(id).child(svg.size(px(14.)).text_color(rgba(if on { t().ink } else { t().ink3 })).group_hover(id, |st| st.text_color(rgba(t().ink)))))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.settings.mode = mode;
-                    this.save();
-                    cx.notify();
-                }))
-        };
-        let caption = |id: &'static str, glyph: &'static str, svg: gpui::Svg, area: WindowControlArea, hover: u32| {
-            div()
-                .id(id)
-                .w(px(46.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(ICONS)
-                .text_size(px(10.))
-                .window_control_area(area)
-                .hover(move |st| if area == WindowControlArea::Close { st.bg(rgba(hover)).text_color(rgba(0xffffffff)) } else { st.bg(rgba(hover)) })
-                .when(!LINUX, |d| d.child(glyph))
-                .when(LINUX, |d| {
-                    d.group(id).child(svg.size(px(14.)).text_color(rgba(t().ink)).group_hover(id, move |st| if area == WindowControlArea::Close { st.text_color(rgba(0xffffffff)) } else { st })).on_click(move |_: &ClickEvent, window, _| match area {
-                        WindowControlArea::Min => window.minimize_window(),
-                        WindowControlArea::Max => window.zoom_window(),
-                        _ => window.remove_window(),
-                    })
-                })
+        let dialog = self.confirm_dialog(cx);
+
+        let page = match self.page {
+            Page::Sync => self.sync_page(&s, cx).into_any_element(),
+            Page::Storage => self.storage_page(can_use_phone, cx).into_any_element(),
+            Page::Settings => self.settings_page(cx).into_any_element(),
         };
         // On Linux the desktop may insist on its own title bar (X11 without a compositor): then leave the window buttons and resizing to it.
         let tiling = match window.window_decorations() {
             Decorations::Client { tiling } if LINUX => Some(tiling),
             _ => None,
         };
-        let own_frame = !LINUX || tiling.is_some();
-        let titlebar = div()
-            .flex_none()
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(rgba(t().line))
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .child(drag_area(div().h_full().flex().items_center().gap_2().pl_3().pr_4(), &self.title_press).child(gpui::img(self.icon.clone()).size(px(18.))).child(div().font_family(theme::DISPLAY).font_weight(gpui::FontWeight::MEDIUM).text_size(px(12.)).child("RustDroidPull")).child(div().text_xs().text_color(rgba(t().ink3)).child(concat!("v", env!("CARGO_PKG_VERSION")))))
-                    .child(div().flex().gap_1().child(tab("tab-sync", "Sync", Page::Sync, t().accent_text)).child(tab("tab-storage", "Storage", Page::Storage, t().accent_text)))
-                    .child(drag()),
-            )
-            .child(status)
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .child(drag())
-                    .when_some(activity.clone(), |d, (text, _, _)| d.child(drag_area(div().id("activity").role(Role::Status).aria_label(SharedString::from(text.clone())).min_w_0().mr_3().text_xs().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis(), &self.title_press).child(text)))
-                    .child(div().flex().gap_0p5().p_0p5().mr_2().rounded_lg().border_1().border_color(rgba(t().line)).child(theme_button("theme-system", "\u{E7F4}", icon!("system"), "System theme", Mode::System)).child(theme_button("theme-light", "\u{E706}", icon!("light"), "Light theme", Mode::Light)).child(theme_button("theme-dark", "\u{E708}", icon!("dark"), "Dark theme", Mode::Dark)))
-                    .when(own_frame, |d| {
-                        d.child(caption("minimize", "\u{E921}", icon!("minimize"), WindowControlArea::Min, t().hover))
-                            .child(caption("maximize", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, if window.is_maximized() { icon!("restore") } else { icon!("maximize") }, WindowControlArea::Max, t().hover))
-                            .child(caption("close", "\u{E8BB}", icon!("close"), WindowControlArea::Close, 0xc42b1cff))
-                    }),
-            );
-
-        let phones = div().flex().flex_wrap().gap_2().children(self.phones.iter().enumerate().map(|(i, p)| {
-            let selected = i == self.phone;
-            div()
-                .id(("phone", i))
-                .role(Role::Button)
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(rgba(if selected { t().accent_text } else { t().line }))
-                .when(!running, |d| d.cursor_pointer())
-                .child(p.label.clone())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.running() && this.phone != i {
-                        this.phone = i;
-                        this.clear_tree();
-                        this.reset_scan();
-                        this.link = Link::Searching;
-                        this.check_connection(cx);
-                    }
-                }))
-        }));
-
-        let progress = s.progress().clamp(0.0, 1.0);
-        let pc_text = self.settings.root.display().to_string();
-        let folder_tree = if self.blocked() { self.usb_access_panel(cx).into_any_element() } else { self.folder_tree(locked, cx).into_any_element() };
-        let n = self.settings.selection.len();
-        let example = paths::show(self.settings.selection.first().map_or("DCIM/Camera", |r| r));
-        let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
-        let dialog = self.confirm_dialog(cx);
+        let titlebar = self.titlebar(&s, !LINUX || tiling.is_some(), window, cx);
 
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && this.page == Page::Settings {
+                    this.toggle_settings(cx);
+                }
+            }))
             .relative()
             .size_full()
             .bg(rgba(if self.settings.glass { t().glass } else { t().glass_off }))
@@ -903,124 +1009,7 @@ impl Render for RustDroidPull {
             .flex()
             .flex_col()
             .child(titlebar)
-            // Thin bar under the title bar for whatever runs; it sweeps when the amount of work is unknown. Always 3 px tall so the page does not jump.
-            .child(div().flex_none().relative().h(px(3.)).overflow_hidden().when_some(activity, |d, (_, fraction, color)| {
-                d.bg(rgba(t().hover)).child(match fraction {
-                    Some(f) => div().h_full().w(gpui::relative(f.clamp(0.0, 1.0))).bg(rgba(color)).into_any_element(),
-                    None => div().absolute().top_0().h_full().w(gpui::relative(0.3)).bg(rgba(color)).with_animation("sweep", Animation::new(Duration::from_millis(1400)).repeat(), |d, delta| d.left(gpui::relative(delta * 1.3 - 0.3))).into_any_element(),
-                })
-            }))
-            .child(
-                div()
-                    .id("page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .px_6()
-                    .py_5()
-                    .children(storage_page)
-                    .when(self.page == Page::Sync, |d| d.child(
-                        section()
-                            // The title bar names the connected phone, so the picker only shows when there is a choice.
-                            .when(self.phones.len() > 1, |d| d.child(label("Phone")).child(phones))
-                            .when(self.phones.is_empty(), |d| d.child(div().text_color(rgba(t().ink3)).child("Connect a phone with USB debugging enabled.")))
-                            .when_some(if let Link::Error(e) = &self.link { Some(e.clone()) } else { None }, |d, e| d.child(div().text_sm().text_color(rgba(t().bad)).child(e)))
-                            .child(heading("Phone folders", t().accent_text))
-                            .child(folder_tree)
-                            .when(!self.blocked(), |d| d.child(label_text(tree_hint)))
-                            .child(heading("PC folder", t().accent_text).pt_2())
-                            .child(div().flex().gap_2().child(field(pc_text)).child(button("choose-pc", "Choose…", !copying).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if !this.locked() {
-                                    this.choose_pc_dir(cx)
-                                }
-                            }))))
-                            .when_some(self.refused.clone(), |d, why| d.child(div().text_sm().text_color(rgba(t().warn)).child(why)))
-                            // Without a portal Linux has no folder dialog, and the button would seem dead.
-                            .when(self.pick_failed, |d| d.child(div().text_sm().text_color(rgba(t().bad)).child(if LINUX { "The folder dialog could not open. Install a desktop portal such as xdg-desktop-portal-gtk, then log out and in again." } else { "The folder dialog could not open." })))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .pt_2()
-                                    .child(if copying {
-                                        button("stop-sync", "Stop", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            sync::stop(&this.status);
-                                            cx.notify();
-                                        }))
-                                    } else {
-                                        accent(button("sync", "Sync to PC", can_sync), t().accent, true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            if this.link == Link::Connected && this.check.is_none() {
-                                                this.request_sync();
-                                                cx.notify();
-                                            }
-                                        }))
-                                    })
-                                    .when(!running && !s.dry_run && (!s.failed.is_empty() || matches!(s.phase, Phase::Error | Phase::Stopped)), |d| {
-                                        // Sync is incremental, so retrying is just syncing again: only what is still missing gets copied.
-                                        d.child(button("retry", "Retry", can_sync).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            if this.link == Link::Connected && this.check.is_none() {
-                                                this.request_sync();
-                                                cx.notify();
-                                            }
-                                        })))
-                                    })
-                                    .child(div().flex_1().min_w_0().text_sm().text_color(rgba(t().ink3)).child("One-way: copies new and changed files from the phone. Nothing on the phone is changed or deleted.")),
-                            ),
-                    )
-                    .child(divider())
-                    .child(
-                        section()
-                            .child(
-                                div()
-                                    .id("progress")
-                                    .role(Role::ProgressIndicator)
-                                    .aria_label(SharedString::from(format!("{:.0}%", progress * 100.0)))
-                                    .h(px(12.))
-                                    .w_full()
-                                    .rounded_full()
-                                    .bg(rgba(t().hover))
-                                    .overflow_hidden()
-                                    .child(div().h_full().w(gpui::relative(progress)).bg(rgba(t().accent_text))),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .child(stat("Files", if blank { "–".into() } else if estimated { s.total_files.to_string() } else { format!("{} / {}", s.done_files, s.total_files) }))
-                                    .child(stat("Data", if blank { "–".into() } else if estimated { human(s.total_bytes) } else { format!("{} / {}", mb(s.done_bytes as f64), mb(s.total_bytes as f64)) }))
-                                    .child(stat("Speed", s.speed().map(|v| format!("{}/s", mb(v))).unwrap_or_else(|| "–".into())))
-                                    .child(stat("ETA", match (s.eta(), s.phase) {
-                                        (Some(eta), _) => dur(eta),
-                                        (None, Phase::Done) => "done".into(),
-                                        (None, Phase::Estimated) => format!("~{}", dur(sync::estimate(s.total_bytes, s.total_files, self.settings.rate.unwrap_or(sync::DEFAULT_RATE)))),
-                                        _ => "–".into(),
-                                    })),
-                            )
-                            .when(!s.current.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().ink3)).whitespace_nowrap().overflow_hidden().text_ellipsis_start().child(format!("⇣ {}", s.current))))
-                            .when(!message.is_empty(), |d| d.child(div().text_sm().text_color(Hsla::from(rgba(if s.phase == Phase::Error { t().bad } else { t().ink3 }))).child(message)))
-                            .when(!s.failed.is_empty(), |d| d.child(div().text_sm().text_color(rgba(t().bad)).child(format!("Failed after {} attempts ({}): {}", sync::RETRIES, s.failed.len(), s.failed.join(", ")))))
-                            .when(!s.log.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .id("log")
-                                        .flex()
-                                        .flex_col()
-                                        .max_h(px(180.))
-                                        .overflow_y_scroll()
-                                        .p_2()
-                                        .rounded_md()
-                                        .bg(rgba(t().hover))
-                                        .text_xs()
-                                        .font_family(self.mono.clone())
-                                        .children(s.log.iter().rev().map(|l| div().child(l.clone()))),
-                                )
-                            }),
-                    )),
-            )
+            .child(if self.page == Page::Settings { div().flex_1().min_h_0().child(page).into_any_element() } else { div().id("page").flex_1().min_h_0().overflow_y_scroll().px_6().py_5().child(page).into_any_element() })
             .children(dialog)
             .when_some(tiling.filter(|_| !window.is_maximized() && !window.is_fullscreen()), |d, tiling| d.border_1().border_color(rgba(t().line)).children(resize_edges(tiling).into_iter().map(resize_handle)))
     }
