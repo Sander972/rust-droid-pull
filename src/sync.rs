@@ -10,11 +10,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use crate::adb::{self, Conn, Result};
+use crate::adb::{self, Conn, ConnectError, Result};
 use crate::paths;
 use crate::storage::ROOT;
 
 pub const RETRIES: u32 = 3;
+/// How often and how far apart to try connecting when a run starts: about 14 s, since a phone that dropped off USB took up to 6 tries to come back.
+const CONNECT_TRIES: u32 = 10;
+const CONNECT_WAIT: Duration = Duration::from_millis(1500);
 /// Same defaults as android-backup's exclude.txt; an `exclude.txt` next to the executable replaces them.
 pub const DEFAULT_EXCLUDES: &str = "node_modules/\nbuild/\nlogs/\n*.tmp\n*.log\n**/.*\n**/.trashed-*\n**/.thumbnails/\n";
 // ponytail: fixed per-file overhead (bytes) weighting progress/ETA so folders of tiny files don't read as 0%; calibrate if ETA drifts.
@@ -256,6 +259,33 @@ pub fn start(job: Job, status: Shared) -> bool {
     true
 }
 
+/// Connect, trying again when the phone does not answer: on Linux it sometimes drops off USB for a few seconds just as a connection opens. Not while another program holds the phone, since waiting does not change that.
+async fn connect_patiently<T>(status: &Shared, tries: u32, wait: Duration, mut connect: impl AsyncFnMut() -> std::result::Result<T, ConnectError>) -> Result<T> {
+    let mut attempt = 1;
+    loop {
+        let e = match connect().await {
+            Ok(conn) => return Ok(conn),
+            Err(e) => e,
+        };
+        if attempt == tries || matches!(e, ConnectError::InUse) {
+            return Err(e.into());
+        }
+        with(status, |s| {
+            s.message = "The phone did not answer, trying again…".into();
+            s.log(format!("attempt {attempt}/{tries} failed: {e}"));
+        });
+        // Short naps, so Stop works at once.
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            if stopping(status) {
+                return Err(e.into());
+            }
+            tokio::time::sleep(wait.min(Duration::from_millis(100))).await;
+        }
+        attempt += 1;
+    }
+}
+
 async fn run(job: &Job, status: &Shared) -> Result<()> {
     let pc_dir = match &job.pc_dir {
         Some(p) => p.as_path(),
@@ -263,7 +293,7 @@ async fn run(job: &Job, status: &Shared) -> Result<()> {
         None => return Err("Choose a PC folder first.".into()),
     };
     with(status, |s| s.log(format!("Connecting to {}", job.serial)));
-    let mut conn = adb::connect(&job.serial).await?;
+    let mut conn = connect_patiently(status, CONNECT_TRIES, CONNECT_WAIT, async || adb::connect(&job.serial).await).await?;
     let n = job.dirs.len();
     let folders = format!("{n} folder{}", if n == 1 { "" } else { "s" });
     with(status, |s| {
@@ -408,5 +438,32 @@ mod tests {
         s.done_files = 1;
         assert_eq!(s.progress(), 0.5, "tiny files still move the bar");
         assert_eq!(local_path(Path::new("D:/x"), "a/b c.jpg"), Path::new("D:/x").join("a").join("b c.jpg"));
+    }
+
+    /// Runs `connect_patiently` on scripted attempts: what it returned and how many attempts it made.
+    fn attempts(status: &Shared, mut outcomes: Vec<std::result::Result<u8, ConnectError>>) -> (Result<u8>, usize) {
+        let total = outcomes.len();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = rt.block_on(connect_patiently(status, 3, Duration::from_millis(1), async || outcomes.remove(0)));
+        (result, total - outcomes.len())
+    }
+
+    #[test]
+    fn connecting_waits_for_a_phone_that_dropped_off() {
+        let lost = || Err(ConnectError::Failed("device not found".into()));
+        let status = Shared::default();
+        assert_eq!(attempts(&status, vec![lost(), Err(ConnectError::NoPermission), Ok(7)]), (Ok(7), 3), "udev may set the permission a moment after the phone is back");
+        assert_eq!(attempts(&status, vec![Ok(7), lost()]), (Ok(7), 1));
+        assert_eq!(attempts(&status, vec![lost(), lost(), lost(), Ok(7)]), (Err("device not found".into()), 3), "gives up with the real error");
+        let (result, tries) = attempts(&status, vec![Err(ConnectError::InUse), Ok(7)]);
+        assert!(result.is_err() && tries == 1, "waiting does not help while another program holds the phone");
+    }
+
+    #[test]
+    fn stop_ends_the_wait_for_the_phone() {
+        let status = Shared::default();
+        status.lock().unwrap().cancel.store(true, Ordering::Relaxed);
+        let (result, tries) = attempts(&status, vec![Err(ConnectError::Failed("device not found".into())), Ok(7)]);
+        assert!(result.is_err() && tries == 1);
     }
 }

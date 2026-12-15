@@ -17,7 +17,7 @@ tags:
 - After a delete, the phone Gallery may still show deleted photos until Android rescans (not handled).
 - A ticked sync folder deleted on the phone vanishes from the tree but stays in the selection (counts 0 files, cannot be unticked in the app). See [[sync]].
 
-- **Linux: the phone drops off USB on some new connections** (STALL or "hardware fault", then it re-enumerates). Seen only through WSL + usbipd so far; not yet tried on a real Linux PC. A sync started in that moment ends with "device not found" and **Retry** works. Measured 2026-12-15, OnePlus 8 Pro, 30 alternating pairs of `probe` runs: 3 failures as shipped, **11 with `clear_halt` on both bulk endpoints before connecting**, so that fix was removed. Do not add it back without new numbers. An earlier run of 30 gave 9 failures, but the Windows app was open at the same time and took the phone once.
+- **Linux: the phone drops off USB on some new connections** (STALL or "hardware fault", then it re-enumerates). Seen only through WSL + usbipd so far; not yet tried on a real Linux PC. A sync or estimate started in that moment keeps trying for ~14 s (`sync::connect_patiently`): 40 of 40 syncs succeeded, 7 only thanks to it, one after 6 failed tries. Storage scans, deletes and folder listings do not retry. Measured 2026-12-15, OnePlus 8 Pro, 30 alternating pairs of `probe` runs: 3 failures as shipped, **11 with `clear_halt` on both bulk endpoints before connecting**, so that fix was removed. Do not add it back without new numbers. An earlier run of 30 gave 9 failures, but the Windows app was open at the same time and took the phone once.
 
 ## Known causes
 

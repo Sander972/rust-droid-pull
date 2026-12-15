@@ -65,7 +65,7 @@ For 64-bit Intel/AMD PCs with Ubuntu 22.04, Debian 12, Fedora 36 or newer. Linux
 
 **If the app says Linux is blocking USB access:** Linux lets only the administrator talk to USB devices directly until a rule allows it. The app shows the command that adds the rule, with a copy button and an explanation; run it once in a terminal.
 
-If a sync stops with "device not found" or a USB error, press **Retry**: in our Linux tests the phone sometimes dropped off USB for a moment.
+In our Linux tests the phone sometimes dropped off USB for a moment. A sync waits about 15 seconds for it to come back; if it still stops with "device not found" or a USB error, press **Retry**.
 
 ## How to use it
 
