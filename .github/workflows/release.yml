@@ -1,24 +1,38 @@
-# Push a tag vX.Y.Z (matching Cargo.toml's version) to build the Windows installer and the Linux packages and publish them in one GitHub release; the winget job then opens a PR to microsoft/winget-pkgs.
+# Push a tag vX.Y.Z (matching Cargo.toml's version) to build the Windows installer and portable exe and the Linux packages and publish them in one GitHub release; the winget job then opens a PR to microsoft/winget-pkgs.
+# Run by hand (Actions > release > Run workflow), it builds the same files as downloadable artifacts and publishes nothing.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 jobs:
-  # Runs first: if it fails, nothing is published. The Ubuntu version sets the oldest supported system (glibc 2.35).
-  linux:
-    runs-on: ubuntu-22.04
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            files: target/installer/*
+          # The Ubuntu version sets the oldest supported system (glibc 2.35).
+          - name: linux
+            os: ubuntu-22.04
+            files: target/linux/*
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Check tag matches Cargo.toml version
+        shell: bash
         run: |
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$ver"; exit 1; }
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$ver"; exit 1; }
           echo "VER=$ver" >> "$GITHUB_ENV"
 
       - name: Install build libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config cmake clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
@@ -26,7 +40,16 @@ jobs:
       - run: cargo test --release
       - run: cargo build --release
 
-      - name: Build packages
+      - name: Build installer and portable exe
+        if: runner.os == 'Windows'
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VER installer\RustDroidPull.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\RustDroidPull.exe "target\installer\RustDroidPull-$env:VER-portable.exe"
+
+      - name: Build .deb and .tar.gz
+        if: runner.os == 'Linux'
         run: |
           cargo install cargo-deb --version 3.8.0 --locked
           cargo deb --no-build -o target/linux/
@@ -34,51 +57,32 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
-          path: |
-            target/linux/*.deb
-            target/linux/*.tar.gz
+          name: ${{ matrix.name }}
+          path: ${{ matrix.files }}
           if-no-files-found: error
 
-  release:
-    needs: linux
-    runs-on: windows-latest
+  # Needs every build: if one fails, nothing is published.
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Check tag matches Cargo.toml version
-        shell: bash
-        run: |
-          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$ver"; exit 1; }
-          echo "VER=$ver" >> "$GITHUB_ENV"
-
-      - run: cargo test --release
-      - run: cargo build --release
-
-      - name: Build installer
-        run: |
-          choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VER installer\RustDroidPull.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item target\release\RustDroidPull.exe "target\installer\RustDroidPull-$env:VER-portable.exe"
-
       - uses: actions/download-artifact@v4
         with:
-          name: linux
-          path: target/linux
+          path: dist
+          merge-multiple: true
 
       - name: Publish release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/installer/* target/linux/* --title "RustDroidPull $VER" --generate-notes
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "RustDroidPull ${GITHUB_REF_NAME#v}" --generate-notes
 
   # Enable after the first version is in winget (see context/guides/deployment.md): repo variable WINGET_ENABLED=true and secret WINGET_TOKEN (classic PAT, public_repo scope).
   winget:
-    needs: release
+    needs: publish
     if: vars.WINGET_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:

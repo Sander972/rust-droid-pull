@@ -39,7 +39,8 @@ sh packaging/linux/tarball.sh <ver>                              # target/linux/
 
 1. Bump `version` in `Cargo.toml`, commit.
 2. Create tag `v<version>` and push `main` plus the tag (the user does this).
-3. `.github/workflows/release.yml`: the `linux` job checks the tag equals `v` + Cargo version, runs tests and builds the `.deb` and `.tar.gz`; then the `release` job does the same for Windows (installer and portable exe) and creates one GitHub release with all four files and generated notes. If Linux fails, nothing is published.
+3. `.github/workflows/release.yml`: the `build` matrix (Windows and Linux in parallel) checks the tag equals `v` + Cargo version, runs the tests and builds the installer and portable exe, or the `.deb` and `.tar.gz`; then the `publish` job creates one GitHub release with all four files and generated notes. If either build fails, nothing is published.
+4. To try the builds without releasing: GitHub → Actions → release → Run workflow. The files are attached to the run and nothing is published.
 
 ## winget
 
