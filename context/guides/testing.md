@@ -65,6 +65,12 @@ adb shell 'cd /sdcard; mk() { mkdir -p "$1"; i=1; while [ $i -le $3 ]; do s=$(( 
 - Right after launch the first `click.ps1` on a tab may not register: take a fresh screenshot and click again.
 - Yellow "Tap Allow" badge: start the app with `ANDROID_USER_HOME` pointing to an empty temp folder (new key → phone prompts). Have the user tap **Cancel**, then delete that folder.
 
+## Linux GUI tests
+
+- X11 in WSL: `Xvfb :77 -screen 0 1200x900x24`, `dbus-launch --exit-with-session xfwm4 --compositor=on`, then the app with `DISPLAY=:77` and `WAYLAND_DISPLAY` unset. Click with `xdotool`, take the window position from `xwininfo` (`xdotool getwindowgeometry` is off by the frame), shoot with `import -window root`. openbox has no compositor, so it tests the frame drawn by the window manager.
+- Use `XDG_CONFIG_HOME=/tmp/...` so the real settings stay untouched.
+- Blocked USB: remove every rule that matches the phone, then `usbipd detach` and attach again.
+
 ## Validation steps
 
 - Untested scenarios to cover: [[current-state]].

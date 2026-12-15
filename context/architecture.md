@@ -24,10 +24,11 @@ main.rs (GPUI, UI thread)
 
 ## Major modules
 
+- `src/paths.rs`: settings folder (`%APPDATA%` or `$XDG_CONFIG_HOME`/`~/.config`) and path separators for display. `src/udev.rs`: the Linux USB access rule, install and undo commands.
 - `src/adb.rs`
   - `list_phones`: USB discovery via nusb, never claims the interface.
   - `adb_server_running`: probes `127.0.0.1:5037`.
-  - `connect` / `connect_watched`: typed `ConnectError::{InUse, Failed}`; `WatchedKey` wraps `AdbKey` and flags when the phone shows "Allow USB debugging?".
+  - `connect` / `connect_watched`: typed `ConnectError::{InUse, NoPermission, Failed}` (`NoPermission` only on Linux); `WatchedKey` wraps `AdbKey` and flags when the phone shows "Allow USB debugging?".
   - `host_key`: creates/loads `adbkey` itself ([[known-issues]]).
   - `shell`, `device_name`, `list_dir` (sync `list_v2`; follows symlinked folders via trailing `/`, skips symlinks and special files).
 - `src/sync.rs`: `start(Job, Shared)` (`Job { dirs, pc_dir, dry_run }`, folders relative to `/sdcard` mirrored under the PC folder; a dry run ends in `Phase::Estimated`), `scan`, `needs_pull`, `pull_file`, `stop`, `estimate`, `DEFAULT_RATE`, `Status::progress/speed/eta`, `Status.rate`. See [[sync]].
@@ -39,8 +40,8 @@ main.rs (GPUI, UI thread)
 
 - Engine thread owns one adb connection, writes progress into `Arc<Mutex<…>>`.
 - UI reads the status each poll tick; user actions call `start`/`stop` functions.
-- Settings: `%APPDATA%\RustDroidPull\settings.txt` (line 1 selected phone folders relative to `/sdcard`, tab-separated, an old absolute `/sdcard/...` folder also reads; line 2 PC folder; line 3 measured sync rate in weighted bytes/s, may be empty; line 4 theme `system`/`light`/`dark`, missing = system).
-- Excludes: `DEFAULT_EXCLUDES` in `sync.rs`, or `exclude.txt` next to the exe (replaces them).
+- Settings: `settings.txt` in `paths::config_dir()` (Windows `%APPDATA%\RustDroidPull`, Linux `~/.config/RustDroidPull`; line 1 selected phone folders relative to `/sdcard`, tab-separated, an old absolute `/sdcard/...` folder also reads; line 2 PC folder; line 3 measured sync rate in weighted bytes/s, may be empty; line 4 theme `system`/`light`/`dark`, missing = system).
+- Excludes: `DEFAULT_EXCLUDES` in `sync.rs`, or `exclude.txt` next to the program, on Linux also in the settings folder (replaces them).
 
 ## Runtime boundaries
 
@@ -56,6 +57,7 @@ main.rs (GPUI, UI thread)
 
 - Theme: `struct Theme` of colour roles (`bg`, `surface`, `line`, `fg`, `muted`, `sync`, `storage`, `bad`, `warn`), `const DARK`/`LIGHT`. `render` picks one at its start from `Mode { System, Light, Dark }` (`System` follows `window.appearance()`, redrawn via `observe_window_appearance`) and stores it in a thread-local that the free helpers (`button`, `field`, `heading`, ...) read with `t()`, so their signatures stay theme-free. Sunburst slice hues are the same in both themes.
 - Title bar: native caption hidden (`TitlebarOptions { appears_transparent: true }`), one 40 px row: icon (`assets/icon.png`, embedded), name, version, tabs | centred status ([[connection-badge]]) | [[activity-bar]] text, theme switch, Min/Max/Close (46 px, Segoe Fluent Icons glyphs). Empty parts are `WindowControlArea::Drag` and caption buttons `Min/Max/Close`, so Windows hit-testing (Snap Layouts, double-click maximise) stays native.
+- Linux (`const LINUX`): client-side decorations; `drag_area` moves the window and maximizes on double-click, caption buttons have click handlers, `resize_handle` strips cover the edges that are not tiled, icons are SVGs from `assets/icons/`. See [[ADR-008-linux-window-and-usb-access]].
 - Flat layout: no cards; sections get `heading(text, colour)` (3 px accent bar), dividers between groups. Buttons are neutral outlines, `accent(button, colour, filled)` gives them their role colour. Only the delete confirmation keeps a raised `surface`.
 
 ## Important tradeoffs
@@ -74,3 +76,4 @@ main.rs (GPUI, UI thread)
 - [[ADR-004-one-way-sync-single-phone-write]]
 - [[ADR-005-storage-scan-du-then-walk]]
 - [[ADR-006-delete-list-backup-check]]
+- [[ADR-008-linux-window-and-usb-access]]

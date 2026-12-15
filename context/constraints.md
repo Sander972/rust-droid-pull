@@ -21,6 +21,10 @@ tags:
 - Engines never run on the UI thread; UI polls, never awaits.
 - Keep `adb::host_key` until the libadb key bug is fixed upstream. [[known-issues]]
 
+- Linux: keep `gpui_platform`'s `wayland` and `x11` features for Linux targets in `Cargo.toml`; without them GPUI runs headless with no window and no error.
+- Linux: the app only **shows** the udev command, it never runs `sudo` or asks for a password. The command in `src/udev.rs` must contain the rule shipped in `packaging/linux/` (unit test). [[ADR-008-linux-window-and-usb-access]]
+- Linux packages are built on Ubuntu 22.04: a newer build system raises the glibc floor (2.35).
+
 ## Performance constraints
 
 - No hashing of phone files (would read every file over USB). [[ADR-003-change-detection-size-mtime]]
@@ -28,7 +32,7 @@ tags:
 
 ## Security constraints
 
-- Reuses adb's own key (`ANDROID_USER_HOME` → `USERPROFILE` → `HOME`, file `adbkey`), so a phone that trusts adb does not re-prompt.
+- Reuses adb's own key (`ANDROID_USER_HOME` → `USERPROFILE` → `HOME`, file `adbkey`), so a phone that trusts adb does not re-prompt. On Linux a new `adbkey` is created with mode 0600 (`adb::write_private`).
 - Delete path guard: never let an empty or relative-looking path become `rm -rf /sdcard` or a path outside it (`storage::delete`). Paths are single-quoted with escaping (`storage::quote`).
 
 ## UX invariants

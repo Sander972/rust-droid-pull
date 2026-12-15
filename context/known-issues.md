@@ -17,6 +17,8 @@ tags:
 - After a delete, the phone Gallery may still show deleted photos until Android rescans (not handled).
 - A ticked sync folder deleted on the phone vanishes from the tree but stays in the selection (counts 0 files, cannot be unticked in the app). See [[sync]].
 
+- **Linux: the phone drops off USB on some new connections** (STALL or "hardware fault", then it re-enumerates). Seen only through WSL + usbipd so far; not yet tried on a real Linux PC. A sync started in that moment ends with "device not found" and **Retry** works. Measured 2026-12-15, OnePlus 8 Pro, 30 alternating pairs of `probe` runs: 3 failures as shipped, **11 with `clear_halt` on both bulk endpoints before connecting**, so that fix was removed. Do not add it back without new numbers. An earlier run of 30 gave 9 failures, but the Windows app was open at the same time and took the phone once.
+
 ## Known causes
 
 - Key bug: `keys::store::create_dir` walks path components and calls `mkdir("C:")`, which fails with access denied instead of "already exists".
@@ -37,7 +39,13 @@ tags:
 - GPUI returns the first window-control hitbox under the mouse: a `WindowControlArea::Drag` over a clickable element swallows its clicks. Put `window_control_area(..)` only on non-clickable parts of the title bar (fillers, labels, the status while it has no action).
 - GPUI `with_animation` honours `App::reduce_motion`: repeating animations render at their start state with no frames. The [[activity-bar]] sweep starts off-screen, so with reduce-motion on only its text shows.
 
+- GPUI 0.3 on Linux: `window_control_area` does nothing (Wayland and X11), the app moves, resizes and closes its window itself. `svg()` does not inherit the text colour. The font name `monospace` is not resolved (`mono_font` picks an installed one).
+- X11 without a compositor: GPUI refuses client-side decorations, the window manager draws its own frame, and the app hides its window buttons (`own_frame`).
+- Linux folder dialog: needs a desktop portal backend (`xdg-desktop-portal-gtk`, `-gnome`, `-kde`). Without one the app shows a message under the PC folder.
+
 ## Environment pitfalls
+
+- WSL has no login seat, so a `uaccess` udev rule sets the tag but grants nothing there. For tests use a rule with `MODE="0666"`.
 
 - Git Bash rewrites `/sdcard`-style args into Windows paths: prefix `MSYS_NO_PATHCONV=1`.
 - `cargo build` fails with "access denied" on `RustDroidPull.exe` while the app runs: close it first.

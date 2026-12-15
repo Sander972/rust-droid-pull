@@ -1,10 +1,10 @@
 # CLAUDE.md
 
-RustDroidPull: native Windows desktop app (Rust 2024, GPUI 0.3) that copies ticked phone folders into a PC folder over USB, one-way and incremental, plus a Storage page (sunburst of `/sdcard` with a delete list). Talks ADB directly over USB with `libadb` 0.9 + `nusb`, no `adb.exe`.
+RustDroidPull: native Windows and Linux desktop app (Rust 2024, GPUI 0.3) that copies ticked phone folders into a PC folder over USB, one-way and incremental, plus a Storage page (sunburst of `/sdcard` with a delete list). Talks ADB directly over USB with `libadb` 0.9 + `nusb`, no `adb.exe`.
 
 ## Entrypoints
 
-- `src/main.rs`: GPUI binary, all UI in one file. `src/lib.rs`: exposes `adb`, `sync`, `storage`, `tree` for `examples/`.
+- `src/main.rs`: GPUI binary, all UI in one file. `src/lib.rs`: exposes `adb`, `paths`, `sync`, `storage`, `tree`, `udev` for `examples/`. Linux differences: `const LINUX` branches in `main.rs`, `paths` (settings folder), `udev` (USB access command), `packaging/linux/`.
 
 ## Commands
 
@@ -17,6 +17,7 @@ cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
 ```
 
 - Device runs need a phone with USB debugging authorized and **no adb server** (`adb kill-server`); Android Studio / scrcpy also block it.
+- Linux builds and tests run in WSL on a copy of the repo: see `context/guides/dev-workflow.md`.
 - Git Bash: prefix `MSYS_NO_PATHCONV=1` for `/sdcard`-style args.
 - Close the running app before `cargo build` ("access denied" on the exe).
 
@@ -35,7 +36,7 @@ cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
 - `context/constraints.md`: invariants and must-not-break rules.
 - `context/known-issues.md`: upstream bugs, adb quirks, pitfalls.
 - `context/features/`: `sync`, `connection-badge`, `activity-bar`, `storage-chart`, `delete-list`.
-- `context/decisions/`: ADR-001..007 (why libadb, no text inputs, size+mtime, one-way, du+walk, backup check, multi-folder mirrored sync).
+- `context/decisions/`: ADR-001..008 (why libadb, no text inputs, size+mtime, one-way, du+walk, backup check, multi-folder mirrored sync, Linux window and USB access).
 - `context/designs/`: feature designs (`YYYY-MM-DD-<topic>.md`); `context/plans/`: their implementation plans, same file name. New designs and plans go here, not in `docs/superpowers/`.
 - `context/guides/`: `dev-workflow`, `testing` (device test data, GUI testing), `deployment`.
 - `context/glossary.md`, `context/project-overview.md`. `context/archive/` is history only.

@@ -28,6 +28,7 @@ Done. All states device-verified except **No phone detected**.
   - **Connected · phone name**: ready.
   - **adb server is using the phone · click to stop it**: runs `adb kill-server`. Android Studio / scrcpy must be closed by the user.
   - **Tap Allow on the phone's USB debugging prompt** (yellow): phone does not trust the key yet. Click restarts the attempt, which shows the prompt again.
+  - **Linux is blocking USB access** (Linux only): opening the USB device was refused. Click opens the Sync page, where a panel replaces the folder tree with the reason, the command (**Copy command**), **Check again** and how to undo it. It stays steady while the watcher retries (`blocked()`) and goes away once the phone answers.
   - **No phone detected**.
   - **Connection error · click to retry**, details under the phone list.
 - In-flight check is a `Task`; dropping it cancels the attempt and frees the USB claim.

@@ -24,6 +24,16 @@ cargo run --example probe -- /sdcard            # list phones and a phone folder
 cargo run --example pull -- /sdcard/DCIM D:\x   # headless sync printing status
 ```
 
+## Linux build from Windows (WSL)
+
+```console
+sudo apt install build-essential pkg-config cmake clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev mesa-vulkan-drivers
+rsync -a --delete --exclude target --exclude .git /mnt/d/Programming/rust-droid-pull/ ~/rust-droid-pull/ && cd ~/rust-droid-pull
+cargo test && cargo clippy --all-targets && cargo build --release
+```
+
+Phone in WSL: install `usbipd-win` on Windows, `usbipd bind --busid <id>` once as admin, then `usbipd attach --wsl --busid <id> --auto-attach` with a WSL terminal open. Windows cannot use the phone meanwhile. Close the Windows app first: it takes the phone back whenever it re-enumerates.
+
 ## Standard workflow
 
 1. Change engine code in `src/sync.rs` / `src/storage.rs` / `src/adb.rs`; add a unit test at the bottom of the module for pure logic.

@@ -20,6 +20,14 @@ cargo build --release   # target/release/RustDroidPull.exe, no console window (w
 iscc /DAppVersion=0.1.0 installer\RustDroidPull.iss   # target\installer\RustDroidPull-0.1.0-setup.exe (Inno Setup 6: winget install JRSoftware.InnoSetup)
 ```
 
+Linux (on Ubuntu 22.04):
+
+```console
+cargo install cargo-deb --version 3.8.0 --locked
+cargo build --release && cargo deb --no-build -o target/linux/   # rustdroidpull_<ver>_amd64.deb, settings in Cargo.toml
+sh packaging/linux/tarball.sh <ver>                              # target/linux/RustDroidPull-<ver>-linux-x86_64.tar.gz
+```
+
 ## Installer
 
 - `installer/RustDroidPull.iss` (Inno Setup): per-user install, no admin prompt, into `%LOCALAPPDATA%\Programs\RustDroidPull` (so `exclude.txt` next to the exe stays editable). Start menu shortcut, optional desktop shortcut, uninstaller in Apps. Settings in `%APPDATA%\RustDroidPull` are kept on uninstall.
@@ -31,7 +39,7 @@ iscc /DAppVersion=0.1.0 installer\RustDroidPull.iss   # target\installer\RustDro
 
 1. Bump `version` in `Cargo.toml`, commit.
 2. Create tag `v<version>` and push `main` plus the tag (the user does this).
-3. `.github/workflows/release.yml` checks the tag equals `v` + Cargo version, runs tests, builds, compiles the installer, and creates the GitHub release with `RustDroidPull-<ver>-setup.exe`, `RustDroidPull-<ver>-portable.exe` and generated notes.
+3. `.github/workflows/release.yml`: the `linux` job checks the tag equals `v` + Cargo version, runs tests and builds the `.deb` and `.tar.gz`; then the `release` job does the same for Windows (installer and portable exe) and creates one GitHub release with all four files and generated notes. If Linux fails, nothing is published.
 
 ## winget
 

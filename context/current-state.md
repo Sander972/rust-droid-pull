@@ -39,6 +39,15 @@ Custom title bar, flat UI, themes (2026-12-14, Pixel 8 Pro, debug build; see [[a
 - Native caption hidden; title bar shows icon, name, version, Sync/Storage tabs, centred status, System/Light/Dark switch, Min/Max/Close. Tabs and theme switch clicked via `click.ps1`; light/dark both render; theme saved to settings line 4 and restored on launch.
 - Not yet checked by hand: window drag, Snap Layouts on Max hover, double-click to maximise, caption button hover, maximised layout, System mode following a Windows theme change, Storage chart and delete list in the light theme (the phone dropped off USB during the scan).
 
+Linux support (2026-12-15, branch `main`, Ubuntu 22.04 in WSL2, OnePlus 8 Pro through usbipd):
+
+- X11 (xfwm4 in Xvfb) and Wayland (WSLg): window buttons, double-click, theme switch. Dragging and resizing on X11 only.
+- App installed from the `.deb`: sync of 3 files (272 MB) from the window, second sync copied nothing, Storage scan. Folder dialog with `xdg-desktop-portal-gtk`. `.deb` install and purge, `.tar.gz` run from an unpacked folder.
+- USB access panel: really blocked phone, steady for 40 frames, copied command equals `udev::INSTALL`, the command ran and the phone got the `uaccess` tag.
+- The Linux job's steps ran in WSL from the workflow file. Windows screenshots unchanged (light theme, pixel-identical).
+
+**Linux, still needs a real PC:** whether the `uaccess` rule grants access in a normal desktop login, USB drops without usbipd ([[known-issues]]), speed with a real graphics driver, GNOME and KDE, dragging and resizing on Wayland, deleting from the Storage page. The release workflow itself has not run (needs a pushed tag).
+
 ## In progress / untested
 
 - [[activity-bar]] (progress bar under the title bar + activity text at the top right, 2026-12-14): builds and tests pass, not yet seen in the running app or on a phone.

@@ -10,7 +10,7 @@ tags:
 
 ## Summary
 
-RustDroidPull: native Windows desktop app (Rust 2024, GPUI 0.3) that copies a folder from an Android phone to a PC folder over USB, one-way and incremental, with progress, speed, ETA and retry. Plus a Storage page: sunburst of `/sdcard` with a delete list. Talks ADB directly over USB (`libadb` 0.9 + `nusb`), no `adb.exe`.
+RustDroidPull: native Windows and Linux desktop app (Rust 2024, GPUI 0.3) that copies a folder from an Android phone to a PC folder over USB, one-way and incremental, with progress, speed, ETA and retry. Plus a Storage page: sunburst of `/sdcard` with a delete list. Talks ADB directly over USB (`libadb` 0.9 + `nusb`), no `adb.exe`.
 
 Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-backup with `webui.py`).
 
@@ -42,6 +42,7 @@ Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-
 | `src/sync.rs` | sync engine + unit tests |
 | `src/storage.rs` | storage scan, sunburst layout, delete list + unit tests |
 | `examples/probe.rs`, `examples/pull.rs` | headless device checks |
+| `packaging/linux/` | udev rule, menu entry, `.deb` script, `tarball.sh` |
 | `tools/shot.ps1`, `tools/click.ps1` | GUI test helpers |
 | `README.md` | user-facing usage doc: plain language for end users (what it does, screenshots, how to use); developer detail stays in `context/` |
 | `docs/screenshots/` | README screenshots (`sync`, `sync-progress`, `storage`), dark theme, default window size |
