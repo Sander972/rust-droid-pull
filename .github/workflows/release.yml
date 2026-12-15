@@ -1,4 +1,4 @@
-# Push a tag vX.Y.Z (matching Cargo.toml's version) to build the installer and publish a GitHub release; the winget job then opens a PR to microsoft/winget-pkgs.
+# Push a tag vX.Y.Z (matching Cargo.toml's version) to build the Windows installer and the Linux packages and publish them in one GitHub release; the winget job then opens a PR to microsoft/winget-pkgs.
 name: release
 
 on:
@@ -6,7 +6,42 @@ on:
     tags: ["v*"]
 
 jobs:
+  # Runs first: if it fails, nothing is published. The Ubuntu version sets the oldest supported system (glibc 2.35).
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        run: |
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$ver"; exit 1; }
+          echo "VER=$ver" >> "$GITHUB_ENV"
+
+      - name: Install build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+
+      - run: cargo test --release
+      - run: cargo build --release
+
+      - name: Build packages
+        run: |
+          cargo install cargo-deb --version 3.8.0 --locked
+          cargo deb --no-build -o target/linux/
+          sh packaging/linux/tarball.sh "$VER"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            target/linux/*.deb
+            target/linux/*.tar.gz
+          if-no-files-found: error
+
   release:
+    needs: linux
     runs-on: windows-latest
     permissions:
       contents: write
@@ -30,11 +65,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item target\release\RustDroidPull.exe "target\installer\RustDroidPull-$env:VER-portable.exe"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: target/linux
+
       - name: Publish release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" target/installer/* --title "RustDroidPull $VER" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" target/installer/* target/linux/* --title "RustDroidPull $VER" --generate-notes
 
   # Enable after the first version is in winget (see context/guides/deployment.md): repo variable WINGET_ENABLED=true and secret WINGET_TOKEN (classic PAT, public_repo scope).
   winget:
