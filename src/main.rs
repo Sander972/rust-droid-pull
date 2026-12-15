@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathBuilder, PathPromptOptions, Pixels, Point, Role, SharedString, Subscription, Task, WindowAppearance, WindowControlArea, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, hsla, point, prelude::*, px, rgb, size};
 use rust_droid_pull::adb::{self, Phone};
+use rust_droid_pull::paths;
 use rust_droid_pull::storage::{self, Node, SharedDeletion, SharedScan};
 use rust_droid_pull::sync::{self, Phase, Shared};
 use rust_droid_pull::tree;
@@ -135,9 +136,9 @@ struct RustDroidPull {
     _appearance: Subscription,
 }
 
-/// Last folders, kept in %APPDATA%\RustDroidPull\settings.txt (line 1: phone folders relative to /sdcard, tab-separated; line 2: PC folder; line 3: measured sync rate; line 4: theme).
+/// Last folders, kept in settings.txt in the settings folder (%APPDATA%\RustDroidPull, on Linux ~/.config/RustDroidPull; line 1: phone folders relative to /sdcard, tab-separated; line 2: PC folder; line 3: measured sync rate; line 4: theme).
 fn settings_file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME"))?).join("RustDroidPull").join("settings.txt"))
+    Some(paths::config_dir()?.join("settings.txt"))
 }
 
 impl RustDroidPull {
@@ -1321,7 +1322,7 @@ impl Render for RustDroidPull {
         let pc_text = self.pc_dir.as_ref().map(|p| p.display().to_string());
         let folder_tree = self.folder_tree(locked, cx);
         let n = self.selection.len();
-        let example = self.selection.first().map_or("DCIM\\Camera".to_string(), |r| r.replace('/', "\\"));
+        let example = paths::show(self.selection.first().map_or("DCIM/Camera", |r| r));
         let tree_hint = format!("{n} folder{} selected · copied into the PC folder with the same paths, e.g. {example}", if n == 1 { "" } else { "s" });
         let dialog = self.confirm_dialog(cx);
 

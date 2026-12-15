@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::adb::{self, Conn, Result};
+use crate::paths;
 use crate::storage::ROOT;
 
 pub const RETRIES: u32 = 3;
@@ -134,6 +135,8 @@ pub fn load_excludes() -> Gitignore {
     let text = std::env::current_exe()
         .ok()
         .and_then(|exe| fs::read_to_string(exe.with_file_name("exclude.txt")).ok())
+        // An installed Linux program sits in /usr/bin, where users cannot put files.
+        .or_else(|| cfg!(target_os = "linux").then(|| fs::read_to_string(paths::config_dir()?.join("exclude.txt")).ok())?)
         .unwrap_or_else(|| DEFAULT_EXCLUDES.to_string());
     excludes_from(&text)
 }

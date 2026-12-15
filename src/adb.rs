@@ -1,6 +1,6 @@
 //! Talking to the phone: USB discovery with nusb, then libadb's wire protocol directly (no adb.exe). The phone's USB interface can only be claimed by one program, so the adb server must not be running.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -49,6 +49,15 @@ pub fn adb_server_running() -> bool {
     std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], 5037).into(), std::time::Duration::from_millis(200)).is_ok()
 }
 
+/// Write a new file that only its owner can read (Windows already keeps the home folder private). The mode is set on creation, so others can never read it, not even briefly.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
+}
+
 /// The key adb itself uses (`$ANDROID_USER_HOME/adbkey`, else `~/.android/adbkey`), so a phone that already trusts this PC does not ask again.
 fn host_key() -> Result<AdbKey> {
     let dir = match std::env::var_os("ANDROID_USER_HOME") {
@@ -62,7 +71,7 @@ fn host_key() -> Result<AdbKey> {
         // libadb 0.9 cannot create a key on Windows: its store walks the path and fails on mkdir of the drive prefix ("C:"). Write it here; the store only reads it.
         std::fs::create_dir_all(&dir).map_err(|e| err(&e))?;
         let key = AdbKey::generate(&mut OsRng, name).map_err(|e| err(&e))?;
-        std::fs::write(dir.join("adbkey"), key.to_pkcs8_pem().map_err(|e| err(&e))?.as_bytes()).map_err(|e| err(&e))?;
+        write_private(&dir.join("adbkey"), key.to_pkcs8_pem().map_err(|e| err(&e))?.as_bytes()).map_err(|e| err(&e))?;
         std::fs::write(dir.join("adbkey.pub"), key.public_key_line()).map_err(|e| err(&e))?;
     }
     store::load_or_generate(&dir, &mut OsRng, name).map_err(|e| err(&e))
@@ -169,4 +178,19 @@ pub async fn list_dir(conn: &mut Conn, path: &str) -> Result<Vec<Entry>> {
     let mut out: Vec<Entry> = entries.iter().filter_map(to_entry).collect();
     out.sort_by_key(|e| e.name.to_lowercase());
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn private_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("rdp-key-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        super::write_private(&path, b"secret").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        std::fs::remove_file(&path).unwrap();
+    }
 }

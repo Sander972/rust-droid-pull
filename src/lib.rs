@@ -1,6 +1,7 @@
 //! RustDroidPull: copy a folder from an Android phone to the PC over USB, incrementally, with progress, ETA and retry.
 
 pub mod adb;
+pub mod paths;
 pub mod storage;
 
 pub mod sync;
