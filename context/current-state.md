@@ -44,9 +44,16 @@ Linux support (2026-12-15, branch `main`, Ubuntu 22.04 in WSL2, OnePlus 8 Pro th
 - X11 (xfwm4 in Xvfb) and Wayland (WSLg): window buttons, double-click, theme switch. Dragging and resizing on X11 only.
 - App installed from the `.deb`: sync of 3 files (272 MB) from the window, second sync copied nothing, Storage scan. Folder dialog with `xdg-desktop-portal-gtk`. `.deb` install and purge, `.tar.gz` run from an unpacked folder.
 - USB access panel: really blocked phone, steady for 40 frames, copied command equals `udev::INSTALL`, the command ran and the phone got the `uaccess` tag.
+- Sync start waits for a phone that dropped off USB ([[sync]]): 40 of 40 headless syncs in WSL succeeded, 7 only thanks to it. **Stop** during that wait: unit-tested, not clicked in the app.
 - The Linux job's steps ran in WSL from the workflow file. Windows screenshots unchanged (light theme, pixel-identical).
 
 **Linux, still needs a real PC:** whether the `uaccess` rule grants access in a normal desktop login, USB drops without usbipd ([[known-issues]]), speed with a real graphics driver, GNOME and KDE, dragging and resizing on Wayland, deleting from the Storage page. The release workflow itself has not run (needs a pushed tag).
+
+Next for Linux:
+
+- The user will test in a **VM** later (decided 2026-12-15), with a normal desktop login and the phone's USB device passed through. It can settle `uaccess`; it cannot fully settle the USB drops, since a VM forwards USB too.
+- The new UI changes the same code in `main.rs`: repeat the Linux window, USB panel and folder dialog checks afterwards ([[testing]], [[ADR-008-linux-window-and-usb-access]]).
+- Offered, not decided: the same wait for Storage scans.
 
 ## In progress / untested
 

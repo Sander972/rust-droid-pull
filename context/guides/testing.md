@@ -68,6 +68,9 @@ adb shell 'cd /sdcard; mk() { mkdir -p "$1"; i=1; while [ $i -le $3 ]; do s=$(( 
 ## Linux GUI tests
 
 - X11 in WSL: `Xvfb :77 -screen 0 1200x900x24`, `dbus-launch --exit-with-session xfwm4 --compositor=on`, then the app with `DISPLAY=:77` and `WAYLAND_DISPLAY` unset. Click with `xdotool`, take the window position from `xwininfo` (`xdotool getwindowgeometry` is off by the frame), shoot with `import -window root`. openbox has no compositor, so it tests the frame drawn by the window manager.
+- Wayland in WSL (WSLg): the window belongs to `msrdc.exe`, so `shot.ps1`/`click.ps1` do not find it. Look for the exact title `RustDroidPull (Ubuntu)` with `EnumWindows`; `PrintWindow` and `PostMessage` then work. A looser match also hits browser tabs.
+- Folder dialog: run the window manager and the app inside `dbus-run-session` with `XDG_CURRENT_DESKTOP=XFCE` and `xdg-desktop-portal-gtk` installed, and wait ~30 s the first time (the portal waits for PipeWire). Without the backend the app must show its message.
+- USB reliability: compare two builds in **alternating** runs (old, new, old, ...), a few seconds apart, 30 pairs, with no Windows copy of the app running. A baseline taken alone gave 9 failures of 30, the alternating one 3 of 30.
 - Use `XDG_CONFIG_HOME=/tmp/...` so the real settings stay untouched.
 - Blocked USB: remove every rule that matches the phone, then `usbipd detach` and attach again.
 

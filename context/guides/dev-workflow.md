@@ -42,6 +42,11 @@ Phone in WSL: install `usbipd-win` on Windows, `usbipd bind --busid <id>` once a
 4. UI change in `src/main.rs`; verify with a screenshot ([[testing]]).
 5. Design-heavy features: superpowers spec/plan, then distill durable facts into `context/` (feature note, ADR) and archive the spec in `context/archive/superpowers/`.
 
+## Two sessions in this folder
+
+- Test a snapshot instead of the working tree, or the other session's half-done edits break the build: `git archive HEAD | tar -x -C <tmp>`, then copy your changed files over it.
+- Stage files by name. For a file both sessions edited, stage only your own lines. Agree first on who edits `src/main.rs`.
+
 ## Validation steps
 
 - `cargo test` and `cargo clippy --all-targets` clean.

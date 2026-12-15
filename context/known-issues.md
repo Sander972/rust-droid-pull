@@ -45,6 +45,8 @@ tags:
 
 ## Environment pitfalls
 
+- A build in WSL creates its own adb key in `~/.android`, so the phone asks again: until **Allow** is tapped, `probe` prints the phone and then hangs with no message.
+- WSL stops when idle, which closes the app and detaches the phone: keep a WSL terminal (or `wsl -- sleep 7200`) open.
 - WSL has no login seat, so a `uaccess` udev rule sets the tag but grants nothing there. For tests use a rule with `MODE="0666"`.
 
 - Git Bash rewrites `/sdcard`-style args into Windows paths: prefix `MSYS_NO_PATHCONV=1`.

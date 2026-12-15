@@ -29,10 +29,11 @@ Single-folder sync done and device-verified (except cable unplug mid-sync and St
 - `estimate(bytes, files, rate)` = `(bytes + files * FILE_COST) / rate`; rate = the last real sync's measured weighted bytes/s (`Status.rate`, set at Done when copying took at least 5 s, saved in settings), else `DEFAULT_RATE` 40 MB/s.
 - `needs_pull`: path + size + mtime within 2 s ([[ADR-003-change-detection-size-mtime]]).
 - `pull_file`: streams `recv_start`/`recv_next` into `<name>.rdp-part`, sets phone mtime, renames.
-- Retry: `RETRIES = 3`, 2 s / 4 s backoff, fresh connection after each failure. Reconnect fails → run stops with "Lost the phone…". Failed files are listed; **Retry** reruns the sync (copies only what is missing).
+- First connection of a run (sync and estimate, Windows and Linux): `connect_patiently` tries `CONNECT_TRIES = 10` times, `CONNECT_WAIT` 1.5 s apart (~14 s), showing "The phone did not answer, trying again…". Not for `ConnectError::InUse` (waiting does not free the phone). `NoPermission` is retried, because udev may set the permission a moment after the phone is back. Reason and numbers: [[known-issues]].
+- Retry of a file: `RETRIES = 3`, 2 s / 4 s backoff, fresh connection after each failure. Reconnect fails → run stops with "Lost the phone…". Failed files are listed; **Retry** reruns the sync (copies only what is missing).
 - Stop: `sync::stop` sets `cancel`; checked per folder in scan and per chunk in `pull_file` (the `.rdp-part` is removed). Ends in `Phase::Stopped`, "Stopped: N of M files copied"; **Retry** resumes.
 - Progress/speed/ETA weight each file by `FILE_COST` (64 KiB).
-- Excludes (gitignore syntax, matched against paths relative to `/sdcard`), `DEFAULT_EXCLUDES`: `node_modules/`, `build/`, `logs/`, `*.tmp`, `*.log`, `**/.*`, `**/.trashed-*`, `**/.thumbnails/`. `exclude.txt` next to the exe replaces the list.
+- Excludes (gitignore syntax, matched against paths relative to `/sdcard`), `DEFAULT_EXCLUDES`: `node_modules/`, `build/`, `logs/`, `*.tmp`, `*.log`, `**/.*`, `**/.trashed-*`, `**/.thumbnails/`. `exclude.txt` next to the program, on Linux also in `~/.config/RustDroidPull`, replaces the list.
 - Symlinks and special files on the phone are skipped; symlinked folders are followed.
 
 ## UI (Sync page)
