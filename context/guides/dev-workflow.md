@@ -39,7 +39,7 @@ Phone in WSL: install `usbipd-win` on Windows, `usbipd bind --busid <id>` once a
 1. Change engine code in `src/sync.rs` / `src/storage.rs` / `src/adb.rs`; add a unit test at the bottom of the module for pure logic.
 2. `cargo test`, `cargo clippy --all-targets`.
 3. Device check with `examples/` before touching the UI ([[testing]]).
-4. UI change in `src/main.rs`; verify with a screenshot ([[testing]]).
+4. UI change in the page files, wording in `src/readout.rs` (with a test); verify with a screenshot ([[testing]]).
 5. Design-heavy features: superpowers spec/plan, then distill durable facts into `context/` (feature note, ADR) and archive the spec in `context/archive/superpowers/`.
 
 ## Two sessions in this folder

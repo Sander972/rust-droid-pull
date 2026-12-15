@@ -13,6 +13,8 @@ tags:
 
 Accepted (picked by the user, 2026-12-14). Built and device-verified 2026-12-14 ([[sync]], [[current-state]]).
 
+The PC side (one PC folder for everything) was replaced by [[ADR-009-pc-folder-per-phone-folder]] on 2026-12-15: it is now only the default. The estimate part stays.
+
 ## Context
 
 User wants to tick several phone folders in a tree on the Sync page and see files, GB and ETA before syncing.

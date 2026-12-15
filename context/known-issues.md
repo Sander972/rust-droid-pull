@@ -30,14 +30,19 @@ tags:
 ## Behaviour notes
 
 - `/sdcard` (FUSE) rejects Windows-invalid characters such as `?`, so invalid PC filenames are unlikely; if one occurs, `File::create` fails and the file is listed as failed.
-- After "Allow" is shown, libadb waits for the user **with no timeout**: the check stays pending (yellow badge). Clicking the badge restarts the attempt and shows the prompt again.
+- After "Allow" is shown, libadb waits for the user **with no timeout**: the check stays pending ("Tap Allow on your phone"). **Show the prompt again** restarts the attempt.
 - After a real sync ends in `Phase::Error`, and after a failed folder listing, the link resets to `Searching` so the watcher re-checks; an estimate error does not (no reconnect loop).
 - adb deletes skip the phone recycle bin: no undo.
 - GPUI on Windows renders `☑` (and similar ballot-box symbols) as a **colour emoji that ignores `text_color`**: two states that differ only by colour look identical. Draw such indicators as styled divs (the tree checkbox does); plain `✓` and `▸`/`▾` render as normal text.
 - GPUI 0.3 scroll containers never stop wheel propagation (`paint_scroll_listener` in `div.rs` only updates its offset), so a nested `overflow_y_scroll` list and the `page` scroll together. Fix: `.on_scroll(|_, _, cx| cx.stop_propagation())` on the inner list; its own scroll still runs first (bubble iterates listeners in reverse, the scroll listener is registered after user ones). Applied to `folder-tree` only (2026-12-14); `trash-list`, `items`, `log` still chain to the page. Side effect: the page does not scroll while the pointer is over the list, even at its end. Not yet verified in the running app.
 
 - GPUI returns the first window-control hitbox under the mouse: a `WindowControlArea::Drag` over a clickable element swallows its clicks. Put `window_control_area(..)` only on non-clickable parts of the title bar (fillers, labels, the status while it has no action).
-- GPUI `with_animation` honours `App::reduce_motion`: repeating animations render at their start state with no frames. The [[activity-bar]] sweep starts off-screen, so with reduce-motion on only its text shows.
+- GPUI `with_animation` honours `App::reduce_motion`: repeating animations render at their start state with no frames. One-shot animations render at their end state.
+- GPUI 0.3 never reads the system's reduced-motion setting: nothing in its crates calls `set_reduce_motion` outside tests (read in the sources, 2026-12-15). The app calls it itself, from the Animations setting ([[settings]]).
+- GPUI 0.3 `PathBuilder` has a `dash_array` but no dash offset (always 0): moving dashes must be cut and drawn as separate pieces each frame. Elements have no scale transform, only `svg()` can be transformed.
+- GPUI 0.3 window blur on Windows: `WindowBackgroundAppearance::Blurred` sets the acrylic accent through `SetWindowCompositionAttribute`, and `window.set_background_appearance` switches it at run time. Seen working on Windows 11 on 2026-12-15, both themes. `PrintWindow` screenshots do not show it ([[testing]]).
+- GPUI lays out the whole window before painting any of it, so a `canvas` may read in its paint step what other elements stored in their prepaint step (the traces do).
+- GPUI answers Windows' `WM_NCHITTEST` from the last mouse position it saw.
 
 - GPUI 0.3 on Linux: `window_control_area` does nothing (Wayland and X11), the app moves, resizes and closes its window itself. `svg()` does not inherit the text colour. The font name `monospace` is not resolved (`mono_font` picks an installed one).
 - X11 without a compositor: GPUI refuses client-side decorations, the window manager draws its own frame, and the app hides its window buttons (`own_frame`).

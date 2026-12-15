@@ -40,12 +40,24 @@ tags:
 - No text inputs: phone folders via the folder tree, PC folder via native dialog. [[ADR-002-gpui-no-text-inputs]]
 - Every long operation (sync, scan, delete) has a **Stop** replacing its start button.
 - The delete confirmation always states whether queued files are on the PC. [[ADR-006-delete-list-backup-check]]
-- Colour roles: green = Sync (Sync to PC, ticks, progress), blue = Storage (Scan, Rescan, Add to sync), red = destructive and errors, amber = warnings, neutral outline = secondary actions (Choose, Clear, Stop, Retry, Cancel).
-- The Sync page phone row shows only with 2+ phones (the title bar already names the phone).
+- Colour roles (`theme.rs`): `accent` = the main action and everything that is fine (the user picks the colour), `bad` (red) = deleting, errors and failed files, `warn` (amber) = warnings and refused destinations, `traces` = one colour per ticked folder, shared by its box, row, trace and PC row. Other buttons are neutral outlines.
+- Text on a panel reaches 4.5:1 in both themes and with every accent (unit test `text_is_readable`); disabled text is the exception.
+- Phones are chosen with chips in the phone panel's header, only with 2+ phones.
+- Two ticked phone folders never use the same or a nested PC folder. Checked when settings change (`Settings::changed`) and again in the engine (`sync::prepare`).
+- What the Sync page says in each state is decided in `readout.rs`, not in the page. Nothing moves when no data flows.
+
+### Look (user's rules, 2026-12-15)
+
+Look, wording and motion: `context/designs/2026-12-14-futuristic-ui-mockup.html`.
+
+- Only the window is frosted. **Never a glass surface on another glass surface**: file trees, control band, hub, settings and dialogs are opaque.
+- File trees have a solid background, for contrast.
+- Show only what matters, with subtle animation throughout. Transparency and animations can each be turned off in Settings ([[settings]]).
+- An idle window costs under 1 % of the CPU, and nothing when it is minimized ([[traces]]).
 
 ## Must-not-break rules
 
-- **The only phone write is the Storage delete list** (`rm -rf` per item via shell), gated by the confirmation using `needs_pull` against the Sync selection and PC folder. Keep it that way.
+- **The only phone write is the Storage delete list** (`rm -rf` per item via shell), gated by the confirmation using `needs_pull` at the place each folder's route sends its files (`storage::backup`). Keep it that way.
 - Partial downloads go to `<name>.rdp-part`, get the phone mtime, then rename. Never leave a half file under the real name.
 - Copied files must carry the phone mtime, or the next sync re-downloads them.
 - GUI tests: never use `SetCursorPos`/`mouse_event` synthetic input. [[testing]]

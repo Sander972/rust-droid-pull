@@ -10,7 +10,7 @@ tags:
 
 ## Summary
 
-RustDroidPull: native Windows and Linux desktop app (Rust 2024, GPUI 0.3) that copies a folder from an Android phone to a PC folder over USB, one-way and incremental, with progress, speed, ETA and retry. Plus a Storage page: sunburst of `/sdcard` with a delete list. Talks ADB directly over USB (`libadb` 0.9 + `nusb`), no `adb.exe`.
+RustDroidPull: native Windows and Linux desktop app (Rust 2024, GPUI 0.3) that copies folders from an Android phone to the PC over USB, each into its own PC folder, one-way and incremental, with progress, speed, ETA and retry. Plus a Storage page: sunburst of `/sdcard` with a delete list. Talks ADB directly over USB (`libadb` 0.9 + `nusb`), no `adb.exe`.
 
 Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-backup with `webui.py`).
 
@@ -28,16 +28,17 @@ Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-
 
 ## Main user flows
 
-1. Connect phone (USB debugging on) → badge shows **Connected**.
-2. Sync page: **Browse** phone folder, **Choose…** PC folder, **Sync to PC**; **Stop** / **Retry**.
-3. Storage page: **Scan phone** → sunburst → zoom → **Use as sync source**, or add items to the delete list → **Delete all…** → confirm.
+1. Connect phone (USB debugging on) → its folders appear in the phone panel.
+2. Sync page: tick phone folders, change where one goes by clicking its path, **Sync to PC**; **Stop** / **Resume** / **Retry**.
+3. Storage page: **Scan phone** → sunburst → zoom → **Add to sync**, or add items to the delete list → **Delete all…** → confirm.
 
 ## Repo map
 
 | Path | What |
 |---|---|
-| `src/main.rs` | GPUI binary, all UI in one file |
-| `src/lib.rs` | exposes `adb`, `sync`, `storage` for `examples/` |
+| `src/main.rs`, `src/*_page.rs`, `src/theme.rs`, `src/wires.rs` | GPUI binary: window and state, pages, look, traces |
+| `src/lib.rs` | the modules without a window, also for `examples/` |
+| `src/settings.rs`, `src/tree.rs`, `src/readout.rs`, `src/trace.rs` | settings, selection and routes, wording, trace geometry + unit tests |
 | `src/adb.rs` | USB discovery, connect, key, shell, `list_dir` |
 | `src/sync.rs` | sync engine + unit tests |
 | `src/storage.rs` | storage scan, sunburst layout, delete list + unit tests |
@@ -45,6 +46,7 @@ Rust rewrite of the Python web GUI in `android-copy` (fork of chen3feng/android-
 | `packaging/linux/` | udev rule, menu entry, `.deb` script, `tarball.sh` |
 | `tools/shot.ps1`, `tools/click.ps1` | GUI test helpers |
 | `README.md` | user-facing usage doc: plain language for end users (what it does, screenshots, how to use); developer detail stays in `context/` |
+| `assets/fonts/`, `assets/icons/` | Onest and Unbounded (OFL), SVG icons |
 | `docs/screenshots/` | README screenshots (`sync`, `sync-progress`, `storage`), dark theme, default window size |
 | `context/` | this knowledge base |
 

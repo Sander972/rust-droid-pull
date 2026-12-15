@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustDroidPull · redesign mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&family=Unbounded:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --font-ui: "Onest", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-display: "Unbounded", "Segoe UI Variable Display", sans-serif;
+  --ink: oklch(0.95 0.008 160);
+  --ink-2: oklch(0.83 0.012 160);
+  --ink-3: oklch(0.69 0.012 160);
+  --ink-4: oklch(0.53 0.012 160);
+  --line: oklch(0.95 0.01 160 / 0.09);
+  --line-2: oklch(0.95 0.01 160 / 0.18);
+  --hover: oklch(0.95 0.01 160 / 0.07);
+  --glass: oklch(0.2 0.014 170 / 0.7);
+  --glass-off: oklch(0.225 0.014 170);
+  --panel: oklch(0.165 0.012 170);
+  --band: oklch(0.13 0.012 170);
+  --ck: oklch(0.2 0.03 170);
+  --ah: 128; --ac: 0.19; --al: 0.89;
+  --accent: oklch(var(--al) var(--ac) var(--ah));
+  --accent-ink: oklch(0.24 0.06 var(--ah));
+  --accent-fg: var(--accent);
+  --t0: oklch(0.83 0.16 70); --t1: oklch(0.74 0.2 350); --t2: oklch(0.79 0.12 230); --t3: oklch(0.76 0.16 300); --t4: oklch(0.78 0.15 35); --t5: oklch(0.86 0.12 170);
+  --danger: oklch(0.72 0.17 25);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --k: 1;
+}
+:root.light {
+  --ink: oklch(0.24 0.015 170);
+  --ink-2: oklch(0.35 0.015 170);
+  --ink-3: oklch(0.47 0.015 170);
+  --ink-4: oklch(0.6 0.012 170);
+  --line: oklch(0.2 0.01 170 / 0.12);
+  --line-2: oklch(0.2 0.01 170 / 0.24);
+  --hover: oklch(0.2 0.01 170 / 0.07);
+  --glass: oklch(0.95 0.012 170 / 0.8);
+  --glass-off: oklch(0.915 0.01 170);
+  --panel: oklch(0.985 0.004 170);
+  --band: oklch(0.965 0.006 170);
+  --ck: oklch(0.985 0.004 170);
+  --danger: oklch(0.53 0.2 27);
+  --accent-fg: oklch(0.5 calc(var(--ac) * 0.75) var(--ah));
+  --t0: oklch(0.56 0.13 65); --t1: oklch(0.55 0.21 350); --t2: oklch(0.53 0.13 240); --t3: oklch(0.52 0.19 300); --t4: oklch(0.55 0.17 35); --t5: oklch(0.52 0.1 175);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; overflow: hidden; display: grid; place-items: center;
+  font: 13px/1.45 var(--font-ui); color: var(--ink);
+  background: oklch(0.24 0.05 275);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+
+/* desktop wallpaper behind the window, only there so the frosted glass has something to blur */
+.wall { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+.wall i { position: absolute; display: block; }
+.wall i:nth-child(1) { width: 52vmax; height: 52vmax; left: -10vmax; top: -16vmax; border-radius: 50%; background: oklch(0.66 0.18 45); }
+.wall i:nth-child(2) { width: 30vmax; height: 30vmax; right: 4vmax; top: 14vh; border-radius: 50%; background: oklch(0.52 0.2 305); }
+.wall i:nth-child(3) { width: 80vmax; height: 20vmax; left: 10vw; bottom: -8vmax; border-radius: 10vmax; background: oklch(0.58 0.12 215); transform: rotate(-11deg); }
+.wall i:nth-child(4) { width: 14vmax; height: 14vmax; left: 46vw; top: 6vh; border-radius: 3vmax; background: oklch(0.83 0.14 95); transform: rotate(18deg); }
+
+.stage { width: calc(1120px * var(--k)); height: calc(816px * var(--k)); margin-bottom: 40px; }
+.scaler { width: 1120px; height: 816px; transform: scale(var(--k)); transform-origin: 0 0; }
+
+/* the window is the only frosted layer: every panel, the band, the hub and the dialog on top of it are fully opaque */
+.win {
+  position: relative; width: 1120px; height: 816px; border-radius: 9px; overflow: hidden; isolation: isolate;
+  display: grid; grid-template-rows: 40px 1fr; transition: background 0.4s;
+  background: var(--glass);
+  backdrop-filter: blur(42px) saturate(1.5); -webkit-backdrop-filter: blur(42px) saturate(1.5);
+  box-shadow: 0 0 0 1px oklch(1 0 0 / 0.1), 0 40px 90px -30px oklch(0.05 0.02 270 / 0.75);
+  animation: winIn 0.9s var(--ease-out) both;
+}
+.win::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0.07; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+:root.opaque .win { background: var(--glass-off); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root.opaque .win::before { display: none; }
+@keyframes winIn { from { opacity: 0; transform: translateY(16px) scale(0.985); } }
+
+/* title bar */
+.title { display: flex; align-items: center; padding-left: 14px; gap: 10px; border-bottom: 1px solid var(--line); }
+.title img { width: 18px; height: 18px; }
+.appname { font: 500 12px var(--font-display); letter-spacing: 0.01em; }
+.tabs { display: flex; margin-left: 18px; height: 100%; }
+.tab { position: relative; height: 100%; padding: 0 12px; border: 0; background: none; color: var(--ink-2); cursor: pointer; transition: color 0.2s; }
+.tab:hover { color: var(--ink); }
+.tab.on { color: var(--ink); }
+.tab::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 7px; height: 2px; border-radius: 2px; background: var(--accent-fg); transform: scaleX(0); transition: transform 0.4s var(--ease-out); }
+.tab.on::after { transform: scaleX(1); }
+.tstat { margin-left: auto; color: var(--ink-2); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.3s; }
+.tstat.show { opacity: 1; }
+.wc { display: flex; height: 100%; }
+.wc .gear svg { width: 16px; height: 16px; stroke-width: 1.7; transition: transform 0.6s var(--ease-out); }
+.wc .gear:hover svg { transform: rotate(45deg); }
+.wc .gear[aria-pressed="true"] { color: var(--accent-fg); }
+.wc .gear[aria-pressed="true"] svg { transform: rotate(90deg); }
+.wc button { width: 46px; height: 100%; border: 0; background: none; display: grid; place-items: center; color: var(--ink-2); transition: background 0.15s; }
+.wc button:hover { background: var(--hover); }
+.wc button.x:hover { background: oklch(0.55 0.21 27); color: oklch(0.98 0.005 27); }
+.wc svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+
+/* pages */
+.pages { position: relative; min-height: 0; }
+.view { position: absolute; inset: 0; transition: opacity 0.3s, transform 0.5s var(--ease-out), visibility 0.3s; }
+.view.off { opacity: 0; visibility: hidden; }
+#view-sync { display: grid; grid-template-rows: 1fr 112px 1fr; }
+
+/* phone and PC zones: solid panels sitting on the glass */
+.zone { min-height: 0; padding: 14px; }
+.panel { position: relative; display: flex; flex-direction: column; width: 584px; height: 100%; padding: 0 8px 6px; border-radius: 10px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); transition: background 0.4s; }
+.zhead { flex: none; height: 42px; display: flex; align-items: center; gap: 10px; padding: 0 10px; }
+.dev { font: 500 13px var(--font-display); }
+.muted { color: var(--ink-3); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-fg); animation: breathe 2.8s ease-in-out infinite; transition: background 0.3s; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 4px color-mix(in oklch, var(--accent-fg) 22%, transparent); } }
+.nophone .dot { background: var(--ink-4); animation: none; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: var(--line-2) transparent; mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 14px), transparent); padding: 4px 0 12px; transition: opacity 0.4s; }
+
+/* destination button: the path and its folder icon are one click target */
+.dest { display: flex; align-items: center; min-width: 0; height: 24px; padding: 0 3px 0 6px; margin-left: -4px; border: 0; border-radius: 6px; background: none; cursor: pointer; white-space: nowrap; transition: background 0.15s; }
+.dest .par { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dest b { font-weight: 600; }
+.dest .fi, .undo { flex: none; display: grid; place-items: center; width: 24px; height: 20px; border-radius: 5px; }
+.dest .fi { margin-left: 8px; background: var(--hover); color: var(--ink-2); transition: background 0.2s, color 0.2s, transform 0.25s var(--ease-out); }
+.dest svg, .undo svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.dest:hover:not(:disabled) { background: var(--hover); }
+.dest:hover:not(:disabled) .fi { background: var(--accent); color: var(--accent-ink); }
+.dest:active:not(:disabled) .fi { transform: scale(0.9); }
+.dest:disabled { cursor: default; }
+.dest:disabled .fi { opacity: 0.35; }
+.undo { border: 0; padding: 0; background: none; color: var(--ink-3); cursor: pointer; transition: background 0.15s, color 0.15s; }
+.undo:hover { background: var(--hover); color: var(--ink); }
+.undo[hidden] { display: none; }
+.from { white-space: nowrap; font-size: 12px; }
+.ghost > .node-in > .row .dest b { color: var(--ink-2); font-weight: 500; }
+.row.moved .dest { animation: swap 0.5s var(--ease-out); }
+
+/* tree */
+.node { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.38s var(--ease-out), opacity 0.3s, visibility 0.3s; }
+.node.gone { grid-template-rows: 0fr; opacity: 0; visibility: hidden; }
+.node-in { min-height: 0; overflow: hidden; }
+.kids { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.34s var(--ease-out); }
+.node.open > .node-in > .kids { grid-template-rows: 1fr; }
+.kids-in { min-height: 0; overflow: hidden; }
+.row {
+  position: relative; height: 30px; display: flex; align-items: center; gap: 8px;
+  padding: 0 10px 0 calc(4px + var(--d) * 18px); border-radius: 6px;
+  transition: background 0.18s;
+  animation: rowIn 0.6s var(--ease-out) both; animation-delay: calc(min(var(--i), 14) * 26ms + 260ms);
+}
+@keyframes rowIn { from { opacity: 0; transform: translateX(-8px); } }
+.row:hover { background: var(--hover); }
+.row.sel { background: color-mix(in oklch, var(--c) 13%, transparent); }
+.chev { width: 20px; height: 20px; margin: 0 -2px; padding: 0; border: 0; border-radius: 5px; background: none; display: grid; place-items: center; flex: none; cursor: pointer; color: var(--ink-3); transition: transform 0.3s var(--ease-out), color 0.15s; }
+.chev:hover { color: var(--ink); }
+.chev svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.node.open > .node-in > .row .chev { transform: rotate(90deg); }
+.row.leaf .chev { visibility: hidden; }
+.name { cursor: default; white-space: nowrap; transition: color 0.2s; }
+.row:not(.leaf) .name { cursor: pointer; }
+.meta { margin-left: auto; font-size: 12px; color: var(--c, var(--ink-3)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meta .mute { color: var(--ink-3); }
+.meta .file { color: var(--ink-3); display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); border: 1px dashed var(--line-2); border-radius: 4px; padding: 1px 5px; }
+.port { width: 8px; height: 8px; border-radius: 50%; flex: none; margin-left: 4px; background: var(--c, var(--ink-4)); box-shadow: 0 0 0 3px color-mix(in oklch, var(--c, transparent) 20%, transparent); transform: scale(0); transition: transform 0.4s var(--ease-out); }
+.port.on { transform: scale(1); }
+.port.live { animation: portPulse 0.9s ease-in-out infinite; }
+@keyframes portPulse { 50% { box-shadow: 0 0 0 5px color-mix(in oklch, var(--c) 28%, transparent); } }
+.bar { position: absolute; left: calc(26px + var(--d) * 18px); right: 22px; bottom: 2px; height: 2px; border-radius: 2px; background: var(--c); transform-origin: left; transform: scaleX(var(--p, 0)); opacity: 0; transition: opacity 0.3s, transform 0.25s linear; }
+.row.live .bar { opacity: 0.85; }
+.ghost > .node-in > .row .name { color: var(--ink-3); }
+
+.box { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border-radius: 4px; border: 1.5px solid var(--ink-3); cursor: pointer; transition: background 0.2s, border-color 0.2s, transform 0.15s var(--ease-out), opacity 0.2s; }
+.box:hover { border-color: var(--ink); }
+.box:active { transform: scale(0.86); }
+.box svg { width: 12px; height: 12px; }
+.box path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; transition: stroke-dashoffset 0.32s var(--ease-out) 0.04s; }
+.box .ck { stroke: var(--ck); }
+.box.on { background: var(--c); border-color: var(--c); }
+.box.on .ck { stroke-dashoffset: 0; }
+.box.inh { cursor: default; border-color: color-mix(in oklch, var(--c) 55%, transparent); background: color-mix(in oklch, var(--c) 16%, transparent); }
+.box.inh .ck { stroke: var(--c); stroke-dashoffset: 0; }
+.box.part { border-color: var(--ink-2); }
+.box.part .dash { stroke: var(--ink-2); stroke-dashoffset: 0; }
+.locked .box { cursor: not-allowed; }
+
+/* empty states */
+.empty { position: absolute; inset: 42px 18px 0; display: grid; align-content: center; gap: 6px; opacity: 0; pointer-events: none; transform: translateY(6px); transition: opacity 0.4s, transform 0.5s var(--ease-out); }
+.empty b { font: 500 20px var(--font-display); }
+.nophone .phone .scroll { opacity: 0; pointer-events: none; }
+.nophone .phone .empty, .empty.show { opacity: 1; transform: none; }
+.nophone .port, .nophone .sd { transform: scale(0); opacity: 0; }
+.sd { transition: opacity 0.3s; }
+
+/* central band */
+.band { position: relative; display: flex; align-items: center; gap: 28px; padding-left: 32px; background: var(--band); transition: background 0.4s; border-block: 1px solid var(--line); }
+.cta {
+  height: 46px; min-width: 150px; padding: 0 22px; border: 0; border-radius: 12px; cursor: pointer;
+  font: 500 13px var(--font-display); letter-spacing: 0.01em;
+  background: var(--accent); color: var(--accent-ink);
+  transition: transform 0.25s var(--ease-out), box-shadow 0.3s, background 0.3s, color 0.3s;
+}
+.cta:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 30px -10px color-mix(in oklch, var(--accent) 75%, transparent); }
+.cta:active:not(:disabled) { transform: scale(0.97); transition-duration: 0.08s; }
+.cta.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-2); }
+.cta.ghost:hover:not(:disabled) { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.cta:disabled { cursor: default; background: var(--hover); color: var(--ink-4); }
+.readout.swap { animation: swap 0.5s var(--ease-out); }
+@keyframes swap { from { opacity: 0; transform: translateY(7px); } }
+.big { display: flex; align-items: baseline; gap: 8px; font: 500 30px/1.1 var(--font-display); letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.big .bu { font: 500 13px var(--font-ui); color: var(--ink-3); letter-spacing: 0; }
+.checking .bu { animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.2; } }
+.sub { margin-top: 6px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+/* hub: where every trace meets */
+.hub { position: absolute; left: 794px; top: -11px; z-index: 4; width: 132px; height: 132px; border-radius: 50%; display: grid; place-items: center; background: var(--band); box-shadow: 0 0 0 1px var(--line-2), 0 14px 40px -12px oklch(0.05 0.02 270 / 0.6); --c: var(--accent-fg); }
+.hub::before { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; }
+.hub[data-mode="syncing"]::before { animation: pulse 1.1s var(--ease-out) infinite; }
+.hub[data-mode="done"]::before { animation: pulse 1.4s var(--ease-out) 2; }
+@keyframes pulse { from { box-shadow: 0 0 0 0 color-mix(in oklch, var(--c) 45%, transparent); } to { box-shadow: 0 0 0 22px transparent; } }
+.hub[data-mode="ready"], .hub[data-mode="empty"], .hub[data-mode="uptodate"] { animation: idle 4s ease-in-out infinite; }
+@keyframes idle { 50% { transform: scale(1.015); } }
+.ring { position: absolute; inset: 0; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 2.5; stroke-linecap: round; }
+.ring .track { stroke: var(--line); }
+.ring .prog { stroke: var(--c); stroke-dasharray: 0 100; opacity: 0; transition: stroke-dasharray 0.3s linear, opacity 0.3s, stroke 0.4s; }
+.hub[data-mode="syncing"] .prog, .hub[data-mode="stopped"] .prog, .hub[data-mode="done"] .prog { opacity: 1; }
+.ring .spin { stroke: var(--ink-2); stroke-dasharray: 16 84; opacity: 0; transform-box: fill-box; transform-origin: center; transition: opacity 0.3s; }
+.hub[data-mode="checking"] .spin { opacity: 1; animation: spin 1.1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.hv { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; opacity: 0; transform: scale(0.88); transition: opacity 0.3s, transform 0.45s var(--ease-out); }
+.hv b { font: 500 24px/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.hv span { margin-top: 5px; font-size: 11px; color: var(--ink-3); letter-spacing: 0.06em; text-transform: uppercase; }
+.hv svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.v-icon { color: var(--ink-3); }
+.hub[data-mode="ready"] .v-icon { color: var(--accent-fg); }
+.hub[data-mode="ready"] .v-icon, .hub[data-mode="empty"] .v-icon, .hub[data-mode="uptodate"] .v-icon, .hub[data-mode="checking"] .v-icon, .hub[data-mode="nophone"] .v-icon { opacity: 1; transform: none; }
+.hub[data-mode="nophone"] .v-icon { opacity: 0.3; }
+.hub[data-mode="syncing"] .v-speed, .hub[data-mode="stopped"] .v-pct { opacity: 1; transform: none; }
+.v-check { color: var(--accent-fg); }
+.v-check path { stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset 0.5s var(--ease-out) 0.15s; }
+.hub[data-mode="done"] .v-check { opacity: 1; transform: none; }
+.hub[data-mode="done"] .v-check path { stroke-dashoffset: 0; }
+
+/* electric traces */
+#traces { position: absolute; left: 0; top: -40px; width: 1120px; height: 816px; z-index: 3; pointer-events: none; transition: opacity 0.4s; }
+.nophone #traces { opacity: 0; }
+.tr { transition: opacity 0.3s; }
+.tr path { fill: none; stroke: var(--c); stroke-linecap: round; stroke-linejoin: round; }
+.tr .base { stroke-width: 1.5; opacity: 0.7; stroke-dasharray: 1.5 6; transition: opacity 0.4s; }
+.tr.live .base { stroke-dasharray: none; opacity: 0.9; }
+.tr.done .base { stroke-dasharray: none; opacity: 0.45; }
+.tr .flow { stroke-width: 2.6; opacity: 0; transition: opacity 0.35s; }
+.tr.live .flow { opacity: 1; }
+.tr.scan .flow { opacity: 0.75; }
+.mp { fill: none; stroke: #fff; stroke-width: 16; stroke-dasharray: 1 1; stroke-dashoffset: 1; transition: stroke-dashoffset 0.95s var(--ease-out); }
+#traces.flash .tr .base { animation: flash 1.2s var(--ease-out); }
+@keyframes flash { 0% { opacity: 1; stroke-width: 2.5; } }
+
+:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 2px; }
+
+/* mockup-only controls, outside the window */
+.demo { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; color: oklch(1 0 0 / 0.8); font-size: 12px; }
+.demo button { color: inherit; border: 1px solid oklch(1 0 0 / 0.2); background: oklch(0.15 0.02 270 / 0.5); padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: background 0.2s; }
+.demo button:hover { background: oklch(0.15 0.02 270 / 0.8); }
+.toast { position: fixed; left: 50%; bottom: 58px; transform: translate(-50%, 8px); opacity: 0; pointer-events: none; padding: 8px 14px; border-radius: 8px; background: var(--panel); box-shadow: 0 0 0 1px var(--line-2); transition: opacity 0.25s, transform 0.35s var(--ease-out); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* settings page */
+#view-set { display: grid; grid-template-columns: 236px 620px; align-content: start; padding: 40px 32px; }
+#view-set.off { transform: translateY(10px); }
+#view-set h1 { margin: 4px 0 0; font: 500 24px/1.2 var(--font-display); }
+.sets { display: grid; gap: 14px; }
+.setp { border-radius: 10px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); padding: 0 20px; transition: background 0.4s; }
+.set { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 68px; }
+.set + .set { border-top: 1px solid var(--line); }
+.set b { display: block; font-weight: 600; }
+.set .dest { margin: 0; flex-shrink: 0; }
+.set .dest b { display: inline; }
+.sw { appearance: none; position: relative; flex: none; width: 42px; height: 24px; margin: 0; border-radius: 12px; background: var(--line-2); cursor: pointer; transition: background 0.25s; }
+.sw::after { content: ""; position: absolute; left: 4px; top: 4px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); transition: transform 0.3s var(--ease-out), background 0.25s; }
+.sw:checked { background: var(--accent); }
+.sw:checked::after { transform: translateX(18px); background: var(--accent-ink); }
+.seg { display: flex; padding: 3px; border-radius: 8px; background: var(--hover); }
+.seg label { position: relative; padding: 5px 14px; border-radius: 6px; cursor: pointer; color: var(--ink-2); transition: background 0.2s, color 0.2s; }
+.seg label:has(:checked) { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.seg input, .sws input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.seg label:has(:focus-visible), .sws label:has(:focus-visible) { outline: 2px solid var(--accent-fg); outline-offset: 2px; }
+.sws { display: flex; gap: 12px; }
+.sws label { position: relative; width: 24px; height: 24px; border-radius: 50%; background: oklch(var(--al) var(--ac) var(--ah)); transition: transform 0.25s var(--ease-out), box-shadow 0.25s; }
+.sws label:hover { transform: scale(1.1); }
+.sws label:has(:checked) { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--ink); }
+
+/* stand-in for the Windows folder picker */
+dialog { width: 400px; padding: 18px; border: 0; border-radius: 10px; color: var(--ink); background: var(--panel); box-shadow: 0 0 0 1px var(--line-2), 0 30px 80px -20px oklch(0.05 0.02 270 / 0.8); }
+dialog[open] { animation: swap 0.35s var(--ease-out); }
+dialog::backdrop { background: oklch(0.1 0.02 270 / 0.5); }
+dialog h2 { margin: 0; font: 500 15px var(--font-display); }
+dialog p { margin: 4px 0 12px; color: var(--ink-3); font-size: 12px; }
+dialog button { display: flex; justify-content: space-between; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: none; cursor: pointer; text-align: left; transition: background 0.15s; }
+dialog button:hover:not(:disabled) { background: var(--hover); }
+dialog button:disabled { cursor: default; color: var(--ink-4); }
+
+/* the Animations switch; starts off when Windows asks for reduced motion */
+:root.still *, :root.still *::before, :root.still *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
+</style>
+</head>
+<body>
+<div class="wall"><i></i><i></i><i></i><i></i></div>
+
+<div class="stage"><div class="scaler">
+<div class="win" id="win">
+  <header class="title">
+    <img src="../../assets/icon.png" alt="">
+    <span class="appname">RustDroidPull</span>
+    <nav class="tabs"><button class="tab on" id="tab-sync">Sync</button><button class="tab" id="tab-storage">Storage</button></nav>
+    <span class="tstat" id="tstat"></span>
+    <div class="wc">
+      <button class="gear" id="gear" aria-label="Settings" title="Settings" aria-pressed="false"><svg viewBox="0 0 24 24" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+      <button aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+      <button aria-label="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></button>
+      <button class="x" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
+    </div>
+  </header>
+
+  <main class="pages">
+  <div class="view" id="view-sync">
+  <section class="zone phone">
+    <div class="panel">
+      <div class="zhead"><span class="dot"></span><span class="dev" id="dev">OnePlus 8 Pro</span><span class="muted sd">/sdcard</span></div>
+      <div class="scroll" id="tree-p"></div>
+      <div class="empty"><b>Plug in your phone</b><span class="muted">Turn on USB debugging, then connect the cable.</span></div>
+    </div>
+  </section>
+
+  <section class="band">
+    <button class="cta" id="cta">Sync to PC</button>
+    <div class="readout" id="readout">
+      <div class="big"><span id="bv"></span><span class="bu" id="bu"></span></div>
+      <div class="sub" id="sub"></div>
+    </div>
+    <div class="hub" id="hub" data-mode="checking">
+      <svg class="ring" viewBox="0 0 132 132"><circle class="track" cx="66" cy="66" r="61"/><circle class="prog" id="prog" cx="66" cy="66" r="61" pathLength="100"/><circle class="spin" cx="66" cy="66" r="61" pathLength="100"/></svg>
+      <div class="hv v-icon"><svg viewBox="0 0 24 24"><path d="M12 4v15M6 13l6 6 6-6"/></svg></div>
+      <div class="hv v-speed"><b id="hspeed">0.0</b><span>MB/s</span></div>
+      <div class="hv v-pct"><b id="hpct">0%</b><span>stopped</span></div>
+      <div class="hv v-check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    </div>
+  </section>
+
+  <section class="zone pc">
+    <div class="panel">
+      <div class="zhead"><span class="dev">This PC</span></div>
+      <div class="scroll" id="tree-c"></div>
+      <div class="empty" id="hint"><span class="muted">Tick a phone folder above, then choose where it goes.</span></div>
+    </div>
+  </section>
+
+  <svg id="traces" viewBox="0 0 1120 816">
+    <defs id="defs">
+      <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1120" height="816"><feGaussianBlur stdDeviation="2.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    </defs>
+  </svg>
+  </div>
+
+  <div class="view off" id="view-set">
+    <h1>Settings</h1>
+    <div class="sets">
+      <div class="setp">
+        <div class="set" role="radiogroup" aria-label="Theme"><b>Theme</b><div class="seg"><label><input type="radio" name="theme" value="system">System</label><label><input type="radio" name="theme" value="light">Light</label><label><input type="radio" name="theme" value="dark" checked>Dark</label></div></div>
+        <div class="set" role="radiogroup" aria-label="Accent color"><b>Accent color</b><div class="sws" id="sws"></div></div>
+        <label class="set"><span><b>Window transparency</b><span class="muted">Frosted glass around the panels</span></span><input type="checkbox" role="switch" class="sw" id="set-glass" checked></label>
+        <label class="set"><span><b>Animations</b><span class="muted">When off, traces stay still and changes are instant</span></span><input type="checkbox" role="switch" class="sw" id="set-anim"></label>
+      </div>
+      <div class="setp">
+        <div class="set"><span><b>Default PC folder</b><span class="muted">For phone folders without their own destination</span></span><button class="dest" id="root"></button></div>
+      </div>
+    </div>
+  </div>
+  </main>
+</div>
+</div></div>
+
+<div class="demo">Mockup controls: <button id="plug">Unplug phone</button><button onclick="location.hash='';location.reload()">Restart</button></div>
+<div class="toast" id="toast" role="status"></div>
+<dialog id="picker" closedby="any" aria-labelledby="pk-title"><h2 id="pk-title"></h2><p>Mockup stand-in: the app opens the Windows folder picker here.</p><div id="pk-list"></div></dialog>
+
+<script>
+const NS = 'http://www.w3.org/2000/svg', W = 1120, H = 816, MB = 1e6;
+const PAL = [0, 1, 2, 3, 4, 5].map(i => `var(--t${i})`);
+const root = document.documentElement, still = () => root.classList.contains('still');
+const $ = id => document.getElementById(id);
+const win = $('win'), svg = $('traces'), defs = $('defs'), hub = $('hub'), cta = $('cta'), readout = $('readout'), hint = $('hint');
+
+// fake phone: name, new files, new MB, subfolders. F and B are everything in the folder, which is what a destination without copies has to receive
+const N = (name, f = 0, mb = 0, kids = []) => ({ name, f, b: mb * MB, F: f * 2, B: mb * 2 * MB, kids });
+const ROOT = N('', 0, 0, [
+  N('Alarms'), N('Android', 0, 0, [N('data', 40, 64), N('media', 8, 30), N('obb')]), N('Audiobooks', 2, 140),
+  N('DCIM', 0, 0, [N('Camera', 96, 690), N('Screenshots', 31, 48)]), N('Documents', 4, 2), N('Download', 46, 120),
+  N('Movies', 3, 310), N('Music', 12, 95), N('Pictures', 0, 0, [N('Instagram', 22, 40), N('WhatsApp', 140, 210)]), N('Recordings', 2, 18),
+]);
+const NODES = new Map(); let ord = 0;
+(function prep(n, par) { n.path = par ? (par.path ? par.path + '/' + n.name : n.name) : ''; n.order = ord++; NODES.set(n.path, n); n.kids.forEach(k => prep(k, n)); })(ROOT, null);
+const PC_HAS = new Set(['DCIM', 'DCIM/Camera', 'DCIM/Screenshots', 'Movies', 'Documents']);
+
+const S = { phone: true, sel: new Map([['DCIM', 0], ['Download', 2], ['Movies', 1]]), openP: new Set(), openC: new Set(), mode: 'checking', job: null, last: null, rate: 40, timer: 0, root: 'D:\\PhoneBackup', dest: new Map(), left: new Map(), made: new Set() };
+
+const sub = n => n.kids.reduce((a, k) => { const s = sub(k); return { f: a.f + s.f, b: a.b + s.b }; }, { f: n.f, b: n.b });
+const all = n => n.kids.reduce((a, k) => { const s = all(k); return { f: a.f + s.f, b: a.b + s.b }; }, { f: n.F, b: n.B });
+const keys = () => [...S.sel.keys()];
+
+// destinations: each ticked folder goes to its own pick, else to the default folder plus its phone path
+const HOME = S.root, join = (r, p) => r + '\\' + p.replaceAll('/', '\\');
+const dest = p => S.dest.get(p) ?? join(S.root, p);
+const atHome = p => dest(p) === join(HOME, p);
+const route = p => p + '|' + dest(p);
+const need = p => atHome(p) ? sub(NODES.get(p)) : S.left.get(route(p)) ?? all(NODES.get(p));
+const exists = p => atHome(p) ? PC_HAS.has(p) : S.dest.has(p) || S.made.has(route(p));
+const clash = (p, d) => keys().find(q => q !== p && ((dest(q) + '\\').startsWith(d + '\\') || (d + '\\').startsWith(dest(q) + '\\')));
+function keep(u, frac) { if (atHome(u.path)) scale(NODES.get(u.path), frac); else S.left.set(route(u.path), { f: Math.round(u.files * frac), b: u.bytes * frac }); }
+const ancSel = p => keys().find(s => p.startsWith(s + '/'));
+const hasDesc = p => keys().some(s => s.startsWith(p + '/'));
+const col = p => PAL[S.sel.get(p)];
+const totals = () => keys().reduce((a, p) => { const s = need(p); return { f: a.f + s.f, b: a.b + s.b }; }, { f: 0, b: 0 });
+const fmtB = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : b > 0 ? Math.max(1, Math.round(b / 1e3)) + ' KB' : '0 MB';
+const fmtDur = s => s < 60 ? Math.max(1, Math.round(s)) + ' s' : Math.round(s / 60) + ' min';
+const clock = s => { s = Math.ceil(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function visAnc(p, open) { const parts = p.split('/'); let acc = ''; for (let i = 0; i < parts.length - 1; i++) { acc = acc ? acc + '/' + parts[i] : parts[i]; if (!open.has(acc)) return acc; } return p; }
+function scale(n, f) { n.f = Math.round(n.f * f); n.b *= f; n.kids.forEach(k => scale(k, f)); }
+const NAMES = { DCIM: i => `VID_20261103_${101426 + i * 731}.mp4`, Movies: i => ['Dolomites_2026.mp4', 'Lisbon_night.mp4', 'Birthday_cut.mp4'][i % 3], Download: i => `invoice_${2041 + i}.pdf`, WhatsApp: i => `IMG-20261102-WA${String(i).padStart(4, '0')}.jpg`, Camera: i => `IMG_20261104_${153743 + i * 97}.jpg` };
+const fname = u => (NAMES[u.path.split('/').pop()] || (i => `file_${i}`))(u.cf + 1);
+
+// trees
+const RP = new Map(), RC = new Map();
+const CHEV = '<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>';
+const CK = '<svg viewBox="0 0 16 16"><path class="ck" d="M3.5 8.5l3 3 6-7"/><path class="dash" d="M4.5 8h7"/></svg>';
+function mk(n, d, into) {
+  const el = document.createElement('div'); el.className = 'node';
+  el.innerHTML = `<div class="node-in"><div class="row${n.kids.length ? '' : ' leaf'}" style="--d:${d};--i:${n.order}"><button class="chev" aria-label="Show folders in ${n.name}">${CHEV}</button><span class="box" role="checkbox" tabindex="0" aria-checked="false" aria-label="Back up ${n.name}">${CK}</span><span class="name">${n.name}</span><span class="meta"></span><span class="port"></span></div><div class="kids"><div class="kids-in"></div></div></div>`;
+  const q = s => el.querySelector(s);
+  const r = { el, row: q('.row'), box: q('.box'), meta: q('.meta'), port: q('.port') };
+  const kin = q('.kids-in');
+  RP.set(n.path, r); into.append(el);
+  n.kids.forEach(k => mk(k, d + 1, kin));
+  const tog = () => { if (n.kids.length) flip(S.openP, n.path); };
+  q('.chev').onclick = tog; q('.name').onclick = tog;
+  r.box.onclick = () => tick(n.path); r.box.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); tick(n.path); } };
+}
+ROOT.kids.forEach(k => mk(k, 0, $('tree-p')));
+
+// PC side: one row per ticked folder with its destination; all rows exist up front and collapse when their folder is not ticked
+const FOLDER = '<span class="fi"><svg viewBox="0 0 16 16"><path d="M1.8 12.2V4.1c0-.5.4-.9.9-.9h3.2l1.5 1.700h4.900c.5 0 .9.4.9.9v1M1.800 12.200l1.700-4.700c.1-.4.5-.6.9-.6h9.100c.6 0 1 .6.8 1.200l-1.400 4c-.1.4-.5.6-.9.6H2.500c-.4 0-.7-.2-.7-.5z"/></svg></span>';
+const UNDO = '<svg viewBox="0 0 16 16"><path d="M5.500 3L2.500 6l3 3M2.500 6h7a3.500 3.500 0 0 1 0 7H6"/></svg>';
+const destHtml = d => { const i = d.lastIndexOf('\\') + 1; return `<span class="par">${d.slice(0, i)}</span><b>${d.slice(i)}</b>${FOLDER}`; };
+function flip(set, p) { set.has(p) ? set.delete(p) : set.add(p); update(); }
+for (const n of NODES.values()) if (n.path) {
+  const el = document.createElement('div'); el.className = 'node gone';
+  const kids = n.kids.map(k => `<div class="node" data-p="${k.path}"><div class="row leaf" style="--d:1;--i:0"><span class="chev"></span><span class="name">${k.name}</span></div></div>`).join('');
+  el.innerHTML = `<div class="node-in"><div class="row${n.kids.length ? '' : ' leaf'}" style="--d:0;--i:${n.order}"><button class="chev" aria-label="Show folders in ${n.name}">${CHEV}</button><button class="dest"></button><button class="undo" title="Back to the default folder" aria-label="Back to the default folder" hidden>${UNDO}</button><span class="muted from"></span><span class="meta"></span><span class="port on"></span><span class="bar"></span></div><div class="kids"><div class="kids-in">${kids}</div></div></div>`;
+  const q = s => el.querySelector(s);
+  RC.set(n.path, { el, row: q('.row'), dest: q('.dest'), undo: q('.undo'), from: q('.from'), meta: q('.meta'), port: q('.port'), bar: q('.bar'), kids: [...el.querySelectorAll('[data-p]')] });
+  $('tree-c').append(el);
+  q('.chev').onclick = () => flip(S.openC, n.path);
+  q('.dest').onclick = () => pick(n.path);
+  q('.undo').onclick = () => setDest(n.path, null);
+}
+
+function metaP(u) {
+  const s = need(u), ju = S.job?.units.find(x => x.path === u);
+  switch (S.mode) {
+    case 'ready': return s.f ? `${s.f} new · ${fmtB(s.b)}` : '<span class="mute">up to date</span>';
+    case 'uptodate': return '<span class="mute">up to date</span>';
+    case 'syncing': case 'stopped': return !ju ? '' : ju.done ? '✓' : ju.cf ? `${ju.cf} / ${ju.files}` : `${ju.files} new`;
+    case 'done': return '✓';
+  }
+  return '';
+}
+function metaC(p, live) {
+  const ju = S.job?.units.find(x => x.path === p);
+  if (live) return `<span class="file">${fname(ju)}</span>`;
+  if (ju?.done && ju.files) return `+${ju.files}`;
+  const lu = S.mode === 'done' && S.last.units.find(x => x.path === p);
+  if (lu?.files) return `+${lu.files}`;
+  return exists(p) ? '' : '<span class="tag">new</span>';
+}
+
+function update() {
+  const ks = keys(), EP = new Map(), busy = S.mode === 'syncing';
+  for (const p of ks) { const a = visAnc(p, S.openP); if (!EP.has(a)) EP.set(a, p); }
+  const liveU = S.mode === 'syncing' && S.job ? S.job.units[S.job.i] : null;
+  for (const [p, r] of RP) {
+    r.el.classList.toggle('open', S.openP.has(p));
+    const on = S.sel.has(p), anc = !on && ancSel(p), part = !on && !anc && hasDesc(p);
+    r.box.className = 'box' + (on ? ' on' : anc ? ' inh' : part ? ' part' : '');
+    r.box.setAttribute('aria-checked', on || anc ? 'true' : part ? 'mixed' : 'false');
+    const u = EP.get(p), key = u || (on ? p : anc);
+    key ? r.row.style.setProperty('--c', col(key)) : r.row.style.removeProperty('--c');
+    r.row.classList.toggle('sel', on);
+    r.port.classList.toggle('on', !!u);
+    r.port.classList.toggle('live', !!u && liveU?.path === u);
+    const m = u ? metaP(u) : ''; if (r.meta.innerHTML !== m) r.meta.innerHTML = m;
+  }
+  for (const [p, r] of RC) {
+    const on = S.sel.has(p), live = on && liveU?.path === p;
+    r.el.classList.toggle('gone', !on);
+    if (!on) continue;
+    r.el.classList.toggle('ghost', !exists(p));
+    r.el.classList.toggle('open', S.openC.has(p));
+    r.row.style.setProperty('--c', col(p));
+    r.port.classList.toggle('live', live);
+    r.row.classList.toggle('live', live);
+    if (live) r.bar.style.setProperty('--p', liveU.cb / liveU.bytes);
+    const d = dest(p);
+    if (r.shown !== d) { if (r.shown) { r.row.classList.remove('moved'); void r.row.offsetWidth; r.row.classList.add('moved'); } r.shown = d; r.dest.innerHTML = destHtml(d); r.from.textContent = d.endsWith('\\' + NODES.get(p).name) ? '' : 'from ' + NODES.get(p).name; r.dest.title = d; r.dest.setAttribute('aria-label', `${NODES.get(p).name} goes to ${d}. Change folder`); }
+    r.dest.disabled = busy; r.undo.hidden = busy || !S.dest.has(p);
+    const m = metaC(p, live); if (r.meta.innerHTML !== m) r.meta.innerHTML = m;
+    for (const k of r.kids) k.querySelector('.name').style.color = (atHome(p) ? PC_HAS.has(k.dataset.p) : S.made.has(route(p))) ? '' : 'var(--ink-3)';
+  }
+  if ($('root').dataset.d !== S.root) { $('root').dataset.d = S.root; $('root').innerHTML = destHtml(S.root); }
+  $('root').disabled = busy;
+  win.classList.toggle('locked', busy);
+  hint.classList.toggle('show', !ks.length);
+}
+
+// band and hub
+let lastMode = '';
+function band() {
+  const m = S.phone ? S.mode : 'nophone', j = S.job, n = S.sel.size, t = totals();
+  hub.dataset.mode = m;
+  let big = '', unit = '', sub2 = '', label = 'Sync to PC', ghost = false, dis = false;
+  const cb = j ? j.units.reduce((a, u) => a + u.cb, 0) : 0, cf = j ? j.units.reduce((a, u) => a + u.cf, 0) : 0;
+  switch (m) {
+    case 'nophone': big = 'No phone'; sub2 = 'Waiting for a USB connection'; dis = true; break;
+    case 'empty': big = 'Pick folders'; sub2 = 'Nothing is ticked on the phone yet'; dis = true; break;
+    case 'checking': big = 'Checking'; unit = '…'; sub2 = plural(n, 'folder') + ' on the phone'; break;
+    case 'ready': big = fmtB(t.b); sub2 = `${t.f} new or changed files · about ${fmtDur((t.b + t.f * 65536) / (S.rate * MB))}`; break;
+    case 'uptodate': big = 'Up to date'; sub2 = 'Nothing new in ' + plural(n, 'folder'); dis = true; break;
+    case 'syncing': big = clock((j.total - cb) / (j.avg * MB)); unit = 'left'; sub2 = `${cf} of ${j.totalFiles} files · ${fmtB(cb)} of ${fmtB(j.total)}`; label = 'Stop'; ghost = true; break;
+    case 'stopped': big = 'Stopped'; sub2 = `${cf} of ${j.totalFiles} files copied · the rest is still on the phone`; label = 'Resume'; break;
+    case 'done': big = 'Done'; sub2 = `${S.last.files} files · ${fmtB(S.last.bytes)} in ${fmtDur(S.last.secs)}`; dis = true; break;
+  }
+  if (m !== lastMode) { lastMode = m; readout.classList.remove('swap'); void readout.offsetWidth; readout.classList.add('swap'); readout.classList.toggle('checking', m === 'checking'); }
+  $('bv').textContent = big; $('bu').textContent = unit; $('sub').textContent = sub2;
+  cta.textContent = label; cta.classList.toggle('ghost', ghost); cta.disabled = dis;
+  const liveU = j && m === 'syncing' ? j.units[j.i] : null;
+  liveU ? hub.style.setProperty('--c', col(liveU.path)) : hub.style.removeProperty('--c');
+  $('hspeed').textContent = (j?.speed || 0).toFixed(1);
+  $('tstat').textContent = m === 'syncing' ? `Copying · ${big} left` : m === 'done' ? 'Sync done' : '';
+  const prog = m === 'done' ? 100 : j && j.total ? cb / j.total * 100 : 0;
+  $('prog').style.strokeDasharray = `${prog} 100`;
+  $('hpct').textContent = Math.floor(prog) + '%';
+}
+
+// fake engine: estimate after a change, then copy folder by folder
+function estimate() {
+  clearTimeout(S.timer);
+  if (!S.phone) { band(); update(); return; }
+  S.mode = S.sel.size ? 'checking' : 'empty';
+  if (S.sel.size) S.timer = setTimeout(() => { S.mode = totals().f ? 'ready' : 'uptodate'; band(); update(); }, 1300);
+  band(); update();
+}
+function applyPartial() { for (const u of S.job.units) if (u.bytes) keep(u, 1 - u.cb / u.bytes); S.job = null; }
+function tick(p) {
+  if (S.mode === 'syncing' || !S.phone || ancSel(p)) return;
+  if (S.job) applyPartial();
+  if (S.sel.has(p)) S.sel.delete(p);
+  else { for (const s of keys()) if (s.startsWith(p + '/')) S.sel.delete(s); const uses = i => [...S.sel.values()].filter(v => v === i).length, color = PAL.map((_, i) => i).sort((a, b) => uses(a) - uses(b))[0]; if (clash(p, dest(p))) S.dest.delete(p); S.sel.set(p, color); }
+  syncTraces(); estimate();
+}
+function setDest(p, d) {
+  if (S.mode === 'syncing') return;
+  const taken = p && !d && clash(p, join(S.root, p));
+  if (taken) return toast(`The default folder is already used for ${taken}`);
+  if (S.job) applyPartial();
+  if (!p) S.root = d; else d ? S.dest.set(p, d) : S.dest.delete(p);
+  estimate();
+}
+function pick(p) {
+  const list = p ? ['E:\\Photos', 'E:\\Videos', 'D:\\Archive\\Phone', 'C:\\Users\\You\\Pictures', 'C:\\Users\\You\\Downloads'] : ['D:\\PhoneBackup', 'E:\\Backup', 'C:\\Users\\You\\PhoneBackup'];
+  $('pk-title').textContent = p ? `Where should ${NODES.get(p).name} go?` : 'Default PC folder';
+  $('pk-list').replaceChildren(...list.map(d => {
+    const b = document.createElement('button'), used = p && clash(p, d);
+    b.innerHTML = `<span>${d}</span><span class="muted">${used ? 'used for ' + used : d === (p ? dest(p) : S.root) ? 'current' : ''}</span>`;
+    b.disabled = !!used; b.onclick = () => { $('picker').close(); setDest(p, d); };
+    return b;
+  }));
+  $('picker').showModal();
+}
+function startSync() {
+  clearTimeout(S.timer);
+  if (!S.job) {
+    const units = keys().sort((a, b) => NODES.get(a).order - NODES.get(b).order).map(p => { const s = need(p); return { path: p, files: s.f, bytes: s.b, cb: 0, cf: 0, done: !s.b }; });
+    S.job = { units, i: 0, speed: 0, avg: S.rate, elapsed: 0, total: units.reduce((a, u) => a + u.bytes, 0), totalFiles: units.reduce((a, u) => a + u.files, 0) };
+  }
+  S.mode = 'syncing'; band(); update();
+}
+function finish() {
+  const j = S.job;
+  for (const u of j.units) { keep(u, 0); if (!atHome(u.path)) { S.made.add(route(u.path)); continue; } (function add(n) { PC_HAS.add(n.path); n.kids.forEach(add); })(NODES.get(u.path)); for (let p = u.path; p.includes('/');) { p = p.slice(0, p.lastIndexOf('/')); PC_HAS.add(p); } }
+  if (j.elapsed > 5) S.rate = j.total / j.elapsed / MB;
+  S.last = { files: j.totalFiles, bytes: j.total, secs: j.elapsed, units: j.units };
+  S.job = null; S.mode = 'done';
+  svg.classList.remove('flash'); void svg.getBoundingClientRect(); svg.classList.add('flash');
+  band(); update();
+}
+function sim(dt, t) {
+  const j = S.job; if (S.mode !== 'syncing' || !j) return;
+  while (j.i < j.units.length && j.units[j.i].done) j.i++;
+  const u = j.units[j.i]; if (!u) return finish();
+  const target = (/Download|WhatsApp/.test(u.path) ? 17 : 42) + Math.sin(t * 1.3) * 3 + Math.sin(t * 3.1) * 1.6;
+  j.speed += (target - j.speed) * Math.min(1, dt * 2.5);
+  j.avg += (j.speed - j.avg) * Math.min(1, dt * 0.6);
+  u.cb = Math.min(u.bytes, u.cb + j.speed * MB * dt);
+  u.cf = Math.min(u.files, Math.floor(u.cb / u.bytes * u.files));
+  if (u.cb >= u.bytes) { u.cf = u.files; u.done = true; }
+  j.elapsed += dt;
+}
+cta.onclick = () => { if (S.mode === 'syncing') { S.mode = 'stopped'; band(); update(); } else startSync(); };
+
+// traces: phone port -> lane -> hub -> lane -> PC port
+const TR = new Map(); let mid = 0, born = 0;
+function el(tag, attrs) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
+function syncTraces() {
+  for (const p of keys()) if (!TR.has(p) || TR.get(p).dying) {
+    const id = 'm' + (++mid), m = el('mask', { id, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: W, height: H }), mp = el('path', { class: 'mp', pathLength: 1 });
+    m.append(mp); defs.append(m);
+    const g = el('g', { class: 'tr', mask: `url(#${id})` }), base = el('path', { class: 'base' }), flow = el('path', { class: 'flow', filter: 'url(#glow)' });
+    g.style.setProperty('--c', col(p)); g.append(base, flow); svg.append(g);
+    TR.set(p, { p, g, m, mp, base, flow, off: 0, boff: 0, delay: born++ < 3 ? 650 + born * 170 : 30 });
+  }
+  for (const [p, t] of TR) if (!S.sel.has(p) && !t.dying) {
+    t.dying = true; t.mp.style.strokeDashoffset = '-1';
+    setTimeout(() => { t.g.remove(); t.m.remove(); if (TR.get(p) === t) TR.delete(p); }, 900);
+  }
+}
+function layout(dt) {
+  const wr = win.getBoundingClientRect(), k = wr.width / W;
+  const pt = e => { const r = e.getBoundingClientRect(); return { x: (r.left + r.width / 2 - wr.left) / k, y: (r.top + r.height / 2 - wr.top) / k }; };
+  const span = e => { const r = e.getBoundingClientRect(); return [(r.top - wr.top) / k + 10, (r.bottom - wr.top) / k - 10, (r.right - wr.left) / k + 8]; };
+  // a row scrolled out of view keeps a faint trace that leaves from the panel edge
+  const clip = (q, [a, b, edge]) => { const y = Math.min(b, Math.max(a, q.y)); return y === q.y ? q : { x: edge, y, out: true }; };
+  const h = pt(hub), sp = span($('tree-p')), sc = span($('tree-c'));
+  const live = [...TR.values()].filter(t => !t.dying), n = live.length, D = 12, R = 10;
+  const A = live.map(t => clip(pt(RP.get(visAnc(t.p, S.openP)).port), sp));
+  const B = live.map(t => clip(pt(RC.get(t.p).port), sc));
+  const ra = [...live.keys()].sort((i, j) => A[i].y - A[j].y), rb = [...live.keys()].sort((i, j) => B[i].y - B[j].y);
+  const ease = Math.min(1, dt * 10);
+  ra.forEach((i, r) => { const x = h.x + ((n - 1) / 2 - r) * D; live[i].lx = live[i].lx == null ? x : live[i].lx + (x - live[i].lx) * ease; });
+  rb.forEach((i, r) => { const x = h.x + (r - (n - 1) / 2) * D; live[i].cx = live[i].cx == null ? x : live[i].cx + (x - live[i].cx) * ease; });
+  live.forEach((t, i) => {
+    const a = A[i], b = B[i], lx = t.lx, cx = t.cx, r1 = Math.min(R, (h.y - a.y) / 2), r2 = Math.min(R, (b.y - h.y) / 2);
+    const d = `M${a.x} ${a.y}H${lx - r1}Q${lx} ${a.y} ${lx} ${a.y + r1}V${h.y}L${cx} ${h.y}V${b.y - r2}Q${cx} ${b.y} ${cx - r2} ${b.y}H${b.x}`;
+    if (d !== t.d) { t.d = d; t.base.setAttribute('d', d); t.flow.setAttribute('d', d); t.mp.setAttribute('d', d); }
+    t.g.style.opacity = (a.out || b.out) && t.st !== 'live' ? 0.35 : 1;
+    if (!t.shown) { t.shown = true; setTimeout(() => { if (!t.dying) t.mp.style.strokeDashoffset = '0'; }, t.delay); }
+  });
+}
+function flows(dt) {
+  const j = S.job, liveU = S.mode === 'syncing' && j ? j.units[j.i] : null, sp = j?.speed || 0;
+  for (const t of TR.values()) {
+    const ju = j?.units.find(x => x.path === t.p);
+    let st = 'planned';
+    if (S.mode === 'checking') st = 'scan';
+    else if (S.mode === 'syncing' || S.mode === 'stopped') st = liveU?.path === t.p ? 'live' : ju?.done ? 'done' : 'planned';
+    else if (S.mode === 'done' || S.mode === 'uptodate') st = 'done';
+    else if (S.mode === 'ready' && !need(t.p).f) st = 'done';
+    if (st !== t.st) { t.st = st; t.g.setAttribute('class', 'tr ' + st); if (st === 'scan') t.off = -Math.random() * 900; }
+    if (st === 'live') { t.flow.style.strokeDasharray = `${4 + sp * 0.06} ${Math.max(10, 62 - sp)}`; t.off -= (still() ? 0 : 60 + sp * 6) * dt; }
+    else if (st === 'scan') { t.flow.style.strokeDasharray = '26 900'; t.off -= (still() ? 0 : 380) * dt; }
+    t.flow.style.strokeDashoffset = t.off;
+    if (st === 'planned') { t.boff -= (still() ? 0 : 9) * dt; t.base.style.strokeDashoffset = t.boff; }
+  }
+}
+let last = performance.now(), acc = 0, T = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; T += dt;
+  sim(dt, T);
+  if (S.phone) layout(dt);
+  flows(dt);
+  if ((acc += dt) > 0.25) { acc = 0; if (S.mode === 'syncing') { band(); update(); } }
+  requestAnimationFrame(frame);
+}
+
+// window fitting and mockup-only controls
+function fit() { document.documentElement.style.setProperty('--k', Math.min(1, (innerWidth - 40) / W, (innerHeight - 80) / H)); }
+addEventListener('resize', fit); fit();
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1800); }
+function settings(on) {
+  $('view-set').classList.toggle('off', !on); $('view-sync').classList.toggle('off', on);
+  $('gear').setAttribute('aria-pressed', on); $('tab-sync').classList.toggle('on', !on); $('tstat').classList.toggle('show', on);
+}
+$('gear').onclick = () => settings($('view-set').classList.contains('off'));
+$('tab-sync').onclick = () => settings(false);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('picker').open) settings(false); });
+const ACCENTS = { Lime: [128, 0.19, 0.89], Amber: [78, 0.16, 0.84], Coral: [32, 0.16, 0.76], Pink: [355, 0.16, 0.78], Violet: [300, 0.13, 0.78], Blue: [245, 0.12, 0.78] };
+for (const [name, [h, c, l]] of Object.entries(ACCENTS)) {
+  const lab = document.createElement('label'); lab.title = name; lab.style.cssText = `--ah:${h};--ac:${c};--al:${l}`;
+  lab.innerHTML = `<input type="radio" name="accent" aria-label="${name}"${name === 'Lime' ? ' checked' : ''}>`;
+  lab.firstChild.onchange = () => { root.style.setProperty('--ah', h); root.style.setProperty('--ac', c); root.style.setProperty('--al', l); };
+  $('sws').append(lab);
+}
+const osLight = matchMedia('(prefers-color-scheme: light)');
+function theme() { const v = document.querySelector('[name=theme]:checked').value; root.classList.toggle('light', v === 'light' || v === 'system' && osLight.matches); }
+document.querySelectorAll('[name=theme]').forEach(i => i.onchange = theme); osLight.onchange = theme;
+$('set-glass').onchange = e => root.classList.toggle('opaque', !e.target.checked);
+$('set-anim').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+$('set-anim').onchange = () => root.classList.toggle('still', !$('set-anim').checked); $('set-anim').onchange();
+$('root').onclick = () => pick('');
+$('tab-storage').onclick = () => toast('The Storage page is not part of this mockup');
+$('plug').onclick = () => {
+  S.phone = !S.phone; win.classList.toggle('nophone', !S.phone);
+  $('plug').textContent = S.phone ? 'Unplug phone' : 'Plug in phone';
+  $('dev').textContent = S.phone ? 'OnePlus 8 Pro' : 'No phone';
+  if (!S.phone) { clearTimeout(S.timer); if (S.mode === 'syncing') S.mode = 'stopped'; band(); update(); }
+  else { if (S.job) applyPartial(); estimate(); }
+};
+
+syncTraces(); update(); estimate();
+if (location.hash === '#sync') setTimeout(startSync, 1800);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

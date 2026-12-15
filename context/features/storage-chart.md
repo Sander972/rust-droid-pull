@@ -19,7 +19,7 @@ Built (`d5cb4b4`, `ec1a610`). TODO: device-test result not recorded.
 
 ## Key files
 
-- `src/storage.rs` (scan, `Node`, `parse_du`, `parse_df`, `slices`, `hit`, unit tests), `src/main.rs` (`Page::Storage`, canvas, panel)
+- `src/storage.rs` (scan, `Node`, `parse_du`, `parse_df`, `slices`, `hit`, unit tests), `src/storage_page.rs` (canvas, list)
 
 ## Behavior
 

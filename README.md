@@ -21,7 +21,7 @@
 
 RustDroidPull is a small app for Windows and Linux with two pages:
 
-- **Sync**: tick the phone folders you want (photos, downloads, WhatsApp media...), pick a folder on your PC, press **Sync to PC**. The first run copies everything; later runs copy only what is new or changed.
+- **Sync**: tick the phone folders you want (photos, downloads, WhatsApp media...), choose where each one goes on your PC, press **Sync to PC**. The first run copies everything; later runs copy only what is new or changed.
 - **Storage**: a chart of what takes space on your phone. You can put big files or folders you no longer need on a delete list, and the app tells you which of them are not backed up on your PC yet before deleting anything.
 
 Your phone is never changed by a sync, and nothing on your PC is ever deleted. No extra software is needed: no Android SDK, no `adb.exe`.
@@ -39,7 +39,7 @@ Your phone is never changed by a sync, and nothing on your PC is ever deleted. N
 
 ![Sync page](docs/screenshots/sync.png)
 
-**Copying, with progress, speed and time left**
+**Copying: the lines show which folder is being copied and how fast**
 
 ![Sync in progress](docs/screenshots/sync-progress.png)
 
@@ -70,13 +70,19 @@ In our Linux tests the phone sometimes dropped off USB for a moment. A sync wait
 ## How to use it
 
 1. On the phone, turn on **USB debugging** (Settings → Developer options) and plug it into the PC.
-2. Start RustDroidPull. The status at the top tells you what to do next:
-   - **Connected · phone name**: ready to go.
-   - **Tap Allow on the phone's USB debugging prompt**: accept the prompt on the phone (only the first time).
-   - **adb server is using the phone · click to stop it**: another tool holds the phone; click to free it. Close Android Studio or scrcpy yourself.
-3. Tick folders, press **Choose…** to pick the PC folder, then **Sync to PC**.
+2. Start RustDroidPull. The phone panel tells you what to do next:
+   - **Tap Allow on your phone**: accept the prompt on the phone (only the first time).
+   - **Another program is using the phone**: press **Stop adb** to free it. Close Android Studio or scrcpy yourself.
+   - Your phone's name and its folders: ready to go.
+3. Tick folders at the top. Each one gets a row under **This PC** at the bottom, showing where its files will go.
+4. To send a folder somewhere else, click its path and pick a folder. What is inside the phone folder lands directly there: with `DCIM` set to `E:\Photos`, a photo ends up in `E:\Photos\Camera`. The arrow next to the path brings the default back.
+5. Press **Sync to PC**.
 
-Each phone folder lands under the PC folder with the same path, e.g. `DCIM\Camera` (`DCIM/Camera` on Linux). If a file fails, the app retries it, and **Retry** at the end copies whatever is still missing.
+Folders without their own pick go to the default PC folder under their phone path, e.g. `PhoneBackup\DCIM\Camera` in your user folder. You can change the default in the settings. Two phone folders cannot share a PC folder, because files with the same name would overwrite each other.
+
+If a file fails, the app retries it, and **Retry** at the end copies whatever is still missing. **Details** lists the files and the reasons.
+
+**Settings** (the gear at the top right): light or dark theme, accent color, window transparency, animations and the default PC folder.
 
 ## Good to know
 
@@ -84,7 +90,8 @@ Each phone folder lands under the PC folder with the same path, e.g. `DCIM\Camer
 - **No half-copied files:** each file is downloaded to `<name>.rdp-part` and renamed only when complete.
 - **Skipped by default:** hidden files and folders (`.*`), `.thumbnails`, `.trashed-*`, `*.tmp`, `*.log`, `node_modules/`, `build/`, `logs/`. Put an `exclude.txt` (gitignore syntax) next to the program, or on Linux in `~/.config/RustDroidPull`, to use your own list.
 - **Phone trust:** the app reuses adb's key (`%USERPROFILE%\.android\adbkey`, on Linux `~/.android/adbkey`), so a phone that already trusts this PC for adb is not asked again.
-- **Settings** (last folders, theme) are saved in `%APPDATA%\RustDroidPull\settings.txt`, on Linux `~/.config/RustDroidPull/settings.txt`.
+- **Changing a destination moves nothing:** files already on the PC stay where they are, and the new folder gets its own copy.
+- **Settings** (folders, destinations, look) are saved in `%APPDATA%\RustDroidPull\settings.txt`, on Linux `~/.config/RustDroidPull/settings.txt`.
 - **Upgrading from v0.1.0:** the PC folder now mirrors phone paths (`DCIM\Camera`); move existing copies there once to avoid downloading them again.
 
 ## Build from source
@@ -97,3 +104,5 @@ cargo test
 On Ubuntu or Debian, first install `build-essential pkg-config cmake clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev`.
 
 Developer notes, design and decisions are in [context/](context/project-overview.md).
+
+The bundled fonts, [Onest](https://github.com/simpals/onest) and [Unbounded](https://github.com/w3f/unbounded), are under the SIL Open Font License (texts in [assets/fonts/](assets/fonts/)).

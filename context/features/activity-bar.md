@@ -7,43 +7,20 @@ tags:
   - feature
 ---
 
-# Activity bar
+# Activity text
 
 ## Summary
 
-Shows what the app is doing at any moment: a 3 px progress bar right under the custom title bar, plus a short text at the top right of the title bar (left of the theme switch). Covers every USB operation, not just sync.
-
-## Status
-
-Built 2026-12-14 (uncommitted at the time of writing). Builds, clippy clean, tests pass. **Not yet seen in the running app** and not device-tested: the user's own copy of the app was running, so no second instance was launched ([[testing]]).
+What the app is doing, in the title bar left of the gear, on the Storage and Settings pages. The Sync page shows it itself in its control band. (The 3 px bar under the title bar, 2026-12-14, was removed with the new UI.)
 
 ## Key files
 
-- `src/main.rs`: `activity()` (text, fraction, colour), the `activity` text in the title bar's right part, the bar row between `titlebar` and `page` in `render`.
+- `src/main.rs`: `activity()`, `titlebar()`
 
 ## Behavior
 
-- `activity()` returns `Option<(String, Option<f32>, u32)>`; `None` fraction = unknown amount of work, the bar sweeps (`gpui::Animation`, 1.4 s, repeating).
-- Priority and texts:
-  - Delete running → `Deleting {done+1} of {total}`, fraction `done/total`, red (`bad`).
-  - Storage scan → `Measuring the phone…` (quick pass), then `Measuring folders · N done`, sweep, blue (`storage`).
-  - Sync copying → `Copying done / total files · Xm Ys left` (`· estimating time` before `eta()` has a value, first ~2 s), fraction `progress()`, green (`sync`).
-  - Sync / estimate before copying → the engine's `message` (e.g. `Checking 5 folders…`), fallback `Connecting…`, sweep, green.
-  - Folder listing → `Loading folders…`, sweep, green.
-  - `stopping_adb` / connection check → `Stopping the adb server…` / `Connecting…`, sweep, muted.
-- Bar row is always 3 px tall (transparent when idle) so the page does not shift.
-- Text is a window drag area (no click action) and has `Role::Status` + aria label.
-- The Sync section keeps its own bar and stats (speed, data, log); the top bar is the at-a-glance summary.
-
-## Edge cases
-
-- Only ~190 px free at the top right at the default 1120 px width (the badge is centred): long texts are truncated with "…".
-- With Windows reduce-motion on, GPUI renders repeating animations at their start state: the sweep sits off-screen, so only the text shows for unknown-length work ([[known-issues]]).
-- `Connecting…` duplicates the [[connection-badge]] text during a check.
-
-## Open questions
-
-- TODO: verify in the running app (both themes) and take screenshots.
+- Priority and texts: `Deleting 3 of 10`; `Measuring the phone…`, then `Measuring folders · N done`; `Copying · 0:40 left` or the engine's message while a sync or estimate runs; `Loading folders…`; `Stopping the adb server…`; `Connecting…`; after a sync `Sync done` or `Sync done, some files failed`.
+- Part of a window drag area (no click action), `Role::Status` with an aria label.
 
 ## Related
 

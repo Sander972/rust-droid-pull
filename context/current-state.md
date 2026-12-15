@@ -8,12 +8,30 @@ tags:
 
 # Current state
 
-As of 2026-12-14 (sync folder tree built). Nothing pushed; the user pushes manually.
+As of 2026-12-15 (new UI built). Nothing pushed; the user pushes manually.
 
 ## Current focus
 
+- **New UI** (frosted window, phone tree on top, control band, PC tree below, moving traces, Settings page, a PC folder per phone folder): built 2026-12-15 following `context/plans/2026-12-15-futuristic-ui.md`. See "New UI" below for what was checked and what still needs the user's hands. [[ADR-009-pc-folder-per-phone-folder]], [[settings]], [[traces]].
 - Device-verify the features built while the phone was busy: [[delete-list]] (deleting, backup check in the confirmation) and Stop for sync, scan and delete.
 - Sync folder tree + pre-sync estimate ([[sync]], [[ADR-007-multi-folder-sync-mirrored-layout]]): built and device-verified 2026-12-14 (see below).
+
+## New UI (2026-12-15)
+
+Checked on Windows 11 with the OnePlus 8 Pro, release build, throwaway folders:
+
+- Sync of 4 folders, one with its own PC folder (807 files, 1.15 GB), Check again = up to date, only a folder whose destination changed counts as new, changing it back = up to date, Stop and Resume, Sync during an estimate.
+- A destination drive that disappears (simulated with `subst`), before and during a copy: stops at once, names the folder, Retry.
+- Settings file of 0.2.0: same destinations, and the same estimate as the 0.2.0 engine on the same folders (2449 files, 706,010,054 bytes).
+- Blur, fonts, both themes, 940 × 660 (enforced minimum), maximized, ten ticked folders, adb in the way and **Stop adb**, refused destinations, every setting, Escape, Storage scan, Stop and the confirmation's backup check. CPU and speed numbers in [[traces]].
+- Linux in WSL (X11): tests, clippy, both window frames, dragging, Close, Settings, Storage, the blocked-access panel, transparency off by default.
+
+Still to check by hand:
+
+- Pulling the cable during a copy (expected: packets stop within 2 s, then "Stopped" with **Retry**), and a real USB stick as destination.
+- With Windows' own "Transparency effects" off: still readable? Dragging over a busy desktop: smooth? Snap Layouts and double-click with a real mouse (the hit areas are right).
+- **Tap Allow on your phone**, **Could not connect**, and the chips with two phones: built, not seen.
+- Linux: folder dialog and Wayland with the new UI, and a sync with it.
 
 ## Verified on a real phone
 
@@ -52,15 +70,13 @@ Linux support (2026-12-15, branch `main`, Ubuntu 22.04 in WSL2, OnePlus 8 Pro th
 Next for Linux:
 
 - The user will test in a **VM** later (decided 2026-12-15), with a normal desktop login and the phone's USB device passed through. It can settle `uaccess`; it cannot fully settle the USB drops, since a VM forwards USB too.
-- The new UI changes the same code in `main.rs`: repeat the Linux window, USB panel and folder dialog checks afterwards ([[testing]], [[ADR-008-linux-window-and-usb-access]]).
+- The Linux window and USB panel were checked again with the new UI, the folder dialog was not ([[testing]], [[ADR-008-linux-window-and-usb-access]]).
 - Offered, not decided: the same wait for Storage scans.
 
 ## In progress / untested
 
-- [[activity-bar]] (progress bar under the title bar + activity text at the top right, 2026-12-14): builds and tests pass, not yet seen in the running app or on a phone.
 - Unplugging the cable mid-sync (expected: stops with "Lost the phone… press Retry").
-- **No phone detected** badge (needs cable unplugged).
-- [[delete-list]], its backup check, Stop buttons: not yet run on a phone.
+- [[delete-list]]: deleting and its Stop button, not yet run on a phone.
 - [[storage-chart]]: built in `ec1a610`. TODO: device-test status not recorded in the old docs.
 
 ## Blockers
@@ -69,7 +85,8 @@ Next for Linux:
 
 ## Recently decided
 
-- Custom title bar replaces the native caption and the header row; flat sections with colour roles (green sync, blue storage, red delete); System/Light/Dark theme.
+- Each ticked phone folder can go to its own PC folder: [[ADR-009-pc-folder-per-phone-folder]]. New look and its rules: [[constraints]].
+- Custom title bar replaces the native caption and the header row.
 
 - Sync mirrors each ticked phone folder under the PC folder by its `/sdcard`-relative path; existing PC copies from the old single-folder pair must be moved once by hand (README note).
 
@@ -83,10 +100,8 @@ Next for Linux:
 - Retry only on connection errors, not device errors like "Permission denied" (currently retries pointlessly, ~6 s, harmless).
 - Report unreadable folders instead of silently empty ([[known-issues]]).
 - Prune sync selection items missing from their listed parent folder (a ticked folder deleted on the phone cannot be unticked today; [[known-issues]]). Offered to the user 2026-12-14, not decided.
-- Small: estimate shows ETA "~0s" next to "Up to date"; Data reads "0.0 MB / 0.0 MB" for tiny files (`mb()` has no KB step).
 - Optional: `tools\scroll.ps1` (WM_MOUSEWHEEL) for GUI tests ([[testing]]).
-- Badge shows phone label with serial, duplicated in the phone chip: could show just the name.
-- README screenshots retaken 2026-12-14 (`docs/screenshots/`, dark theme, placeholder PC folder, throwaway demo media removed afterwards; recipe in [[testing]]), not yet committed: the phone serial still shows in the badge and log ([[testing]]).
+- README screenshots retaken 2026-12-15 with the new UI (recipe in [[testing]]).
 - README "Why it's fast" section (2026-12-14): 100% Rust, adb protocol over USB instead of MTP, ~40 MB/s measured. User asked to claim "faster than any other program"; left out as unverified. TODO: time the same folder copy via Windows Explorer (MTP) vs the app and add the side-by-side number.
 - Report the libadb key-creation bug upstream ([[known-issues]]).
 - Delete list non-goals that may come back: "Copy to PC first" button in the confirmation; Gallery reindex after delete.
